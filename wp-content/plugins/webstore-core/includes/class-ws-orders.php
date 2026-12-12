@@ -432,6 +432,59 @@ final class WS_Orders
         return self::hydrate_order($row);
     }
 
+    /**
+     * Guest self-service lookup by order_number + case-insensitive customer_email.
+     * Never leaks whether an order number exists if the email does not match.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function lookup_by_number_and_email(string $order_number, string $email): ?array
+    {
+        $clean_num   = strtoupper(trim(sanitize_text_field($order_number)));
+        $clean_email = strtolower(trim(sanitize_email($email)));
+
+        if ($clean_num === '' || !is_email($clean_email)) {
+            return null;
+        }
+
+        global $wpdb;
+        $table = WS_Schema::table('orders');
+        $row = $wpdb->get_row(
+            $wpdb->prepare("SELECT * FROM {$table} WHERE UPPER(order_number) = %s LIMIT 1", $clean_num),
+            ARRAY_A
+        );
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        $stored_email = strtolower(trim((string) ($row['customer_email'] ?? '')));
+        if ($stored_email === '' || !hash_equals($stored_email, $clean_email)) {
+            return null;
+        }
+
+        $order = self::hydrate_order($row);
+
+        $order_url = add_query_arg([
+            'order' => $order['order_number'],
+            'token' => $order['access_token'],
+        ], home_url('/order-confirmation/'));
+
+        $is_payable = in_array($order['status'], ['pending', 'awaiting_payment'], true);
+
+        $safe = $order;
+        unset($safe['access_token']);
+        $safe['order_url']       = $order_url;
+        $safe['retry_available'] = $is_payable;
+        if ($is_payable && !empty($order['tochka_payment_link'])) {
+            $safe['payment_link'] = $order['tochka_payment_link'];
+        } else {
+            $safe['payment_link'] = null;
+        }
+
+        return $safe;
+    }
+
     public static function get_order_by_operation_id(string $operation_id): ?array
     {
         global $wpdb;

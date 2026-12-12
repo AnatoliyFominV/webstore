@@ -110,6 +110,7 @@ $required_pages = [
     'lookbook'           => ['title' => 'Lookbook', 'content' => 'Seasonal quiet-luxury silhouettes photographed in natural studio daylight.'],
     'about'              => ['title' => 'About', 'content' => 'Atelier is a minimalist clothing house dedicated to natural fibers, calm proportion, and enduring everyday garments crafted in small runs.'],
     'client-service'     => ['title' => 'Client Service', 'content' => 'Delivery, returns, garment care, sizing assistance, and private appointments.'],
+    'track-order'        => ['title' => 'Track Order', 'content' => 'Check the status of your Atelier order using your order number and email address.'],
 ];
 
 foreach ($required_pages as $slug => $meta) {
@@ -623,21 +624,31 @@ foreach ($seed_products as $p) {
     $detail_url    = $seed_url . '/' . $detail_file;
     $tailoring_url = $seed_url . '/' . $tailoring_file;
 
-    // Generate per-colorway wooden-hanger studio SVGs for dynamic swatch swapping
-    $color_images = [];
+    // Generate per-colorway 3-plate studio SVGs (front + macro weave + tailoring detail)
+    $color_images    = [];
+    $color_galleries = [];
     foreach ($p['variants'] as $v) {
         $cname = (string) ($v['color_name'] ?? '');
         $chex  = (string) ($v['color_hex'] ?? $p['fill']);
         if ($cname === '' || isset($color_images[$cname])) {
             continue;
         }
-        $cslug = sanitize_title($cname);
-        $cfile = $p['slug'] . '-color-' . $cslug . '.svg';
-        file_put_contents(
-            $seed_dir . '/' . $cfile,
-            ws_render_garment_svg($p['silhouette'], $chex, ws_darken_hex($chex), $p['material'])
-        );
-        $color_images[$cname] = $seed_url . '/' . $cfile;
+        $caccent = ws_darken_hex($chex);
+        $cslug   = sanitize_title($cname);
+        $cfront  = $p['slug'] . '-color-' . $cslug . '.svg';
+        $cdetail = $p['slug'] . '-color-' . $cslug . '-detail.svg';
+        $ctailor = $p['slug'] . '-color-' . $cslug . '-tailoring.svg';
+
+        file_put_contents($seed_dir . '/' . $cfront, ws_render_garment_svg($p['silhouette'], $chex, $caccent, $p['material']));
+        file_put_contents($seed_dir . '/' . $cdetail, ws_render_fabric_detail_svg($p['material'], $chex, $caccent));
+        file_put_contents($seed_dir . '/' . $ctailor, ws_render_tailoring_detail_svg($p['silhouette'], $chex, $caccent));
+
+        $color_images[$cname] = $seed_url . '/' . $cfront;
+        $color_galleries[$cname] = [
+            $seed_url . '/' . $cfront,
+            $seed_url . '/' . $cdetail,
+            $seed_url . '/' . $ctailor,
+        ];
     }
 
     $existing_posts = get_posts([
@@ -680,6 +691,7 @@ foreach ($seed_products as $p) {
     update_post_meta($post_id, '_ws_image_url', $front_url);
     update_post_meta($post_id, '_ws_gallery_urls', [$front_url, $detail_url, $tailoring_url]);
     update_post_meta($post_id, '_ws_color_images', $color_images);
+    update_post_meta($post_id, '_ws_color_galleries', $color_galleries);
     update_post_meta($post_id, '_ws_composition', $p['composition']);
     update_post_meta($post_id, '_ws_fit_notes', $p['fit_notes']);
     update_post_meta($post_id, '_ws_care_instructions', $p['care']);
