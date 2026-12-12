@@ -333,6 +333,15 @@ function ws_apply_canonical_schema(PDO $pdo, string $prefix = 'wp_'): void
             payload_json TEXT NOT NULL,
             received_at TEXT NOT NULL DEFAULT (datetime('now'))
         )",
+        "CREATE TABLE IF NOT EXISTS {$prefix}ws_restock_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            variant_id INTEGER NOT NULL,
+            email TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            notified_at TEXT DEFAULT NULL,
+            UNIQUE(variant_id, email)
+        )",
     ];
 
     foreach ($statements as $sql) {
