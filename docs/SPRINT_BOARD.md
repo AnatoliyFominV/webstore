@@ -34,6 +34,27 @@ Complete the Russian luxury boutique experience end-to-end (eliminating the half
 
 ---
 
+## Infra, HTTPS & Dual Deploy Sprint (Spec #14) — CI/CD Hardening, Port-443 End-to-End HTTPS & Dual Deployment (Local PC + RU VPS) (Completed — CEO Grade: A+)
+
+### CEO + SEO Final Acceptance Audit (`main` commit `7f7ba2e`, Spec #14 closed)
+- **Live Dual-Target HTTPS Verification (100% Green):**
+  - **RU VPS (`95.170.96.151`) Live HTTPS (`https://95-170-96-151.sslip.io`, strict Let's Encrypt `YE2` TLS via ACME TLS-ALPN-01 on port `443` — NO `--insecure`):**
+    - `/wp-json/webstore/v1/health` `200 OK` (`sqlite 3.45.1`, `wal`, `https: true`, `site_url`/`home_url` `https://95-170-96-151.sslip.io`, HSTS `max-age=31536000; includeSubDomains` + full security headers; HTTP/2 + HTTP/3 `alt-svc`). IP-SAN fallback (`https://95.170.96.151`) also returns `200`.
+    - Tochka webhook `GET`/`HEAD` `200 OK` (`https: true`), `POST` rejects malformed / `alg:none` / `alg:HS256` / rogue RS256 (`400`/`401`); `.ht.sqlite` blocked (`403`).
+    - Full strict-TLS test suite passed: `41/41` PHP lint, `21/21` SQLite Core, `18/18` Tochka Webhook, `11/11` Local HTTPS Proxy, `119/119` RU VPS Bootstrap, **`15/15` Playwright E2E** (all 8 routes at `1440x900` + `390x844`, Card + `ATELIER10` & SBP + Pickup kopeck-exact checkout/webhook settlement, Sprint 3 payment recovery, `/track-order/` lookup, RU/EN toggle, zero `img[src=""]`, zero mobile overflow).
+    - Technical SEO verified: `/robots.txt` (`Sitemap: https://95-170-96-151.sslip.io/wp-sitemap.xml`), `/wp-sitemap.xml` all `https://`, single canonical, OpenGraph, `WebSite` / `Product` (`RUB` `Offer`) / `BreadcrumbList` JSON-LD, zero `http://` mixed content.
+  - **Local PC HTTPS Staging (`https://127.0.0.1:8443`, native zero-Docker TLS proxy + PHP 8.3 SQLite WAL; `docker-compose.local.yml` also shipped):**
+    - `/health` `200 OK` (`sqlite 3.43.2`, `wal`, `https: true`, HSTS + security headers), Tochka `/webhook` `200 OK`, `.ht.sqlite` `403`, `/robots.txt` & `/wp-sitemap.xml` `https://`.
+    - Clean reseeded run (`./scripts/deploy-local-https.sh --mode native --daemon --port 8443 --reseed` + `./scripts/run-tests.sh --e2e --url https://127.0.0.1:8443 --insecure`) passed 100%: `41/41` lint, `21/21` SQLite, `18/18` Tochka, `11/11` proxy, `119/119` VPS bootstrap, **`15/15` Playwright E2E**.
+- **CI/CD, VPS Safety & Backup Verification:**
+  - GitHub Actions on `main` (`7f7ba2e`): `ci.yml` (`49006671958`) green, `deploy.yml` (`49006671909`) green with all 6 deploy secrets wired (`DEPLOY_HOST`, `DEPLOY_PORT`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`, `SITE_URL`).
+  - RU VPS `VACUUM INTO` hot backup verified (`/var/www/webstore/backups/pre-deploy-20261212-175740.sqlite`, 468K, `PRAGMA integrity_check` -> `ok`, 20 posts) + rollback snapshot (`/var/www/webstore/backups/prev-code/`).
+  - Critical VPS guards intact: `sshd` PID 935 CCTV reverse tunnel on `0.0.0.0:80` and SSH `:22` completely untouched; Caddy bound strictly to `:443`; UFW active (`22/80/443`).
+- **Delivered Child Issues / PRs:** `#15` (PR #20), `#16` (PR #23), `#17` (PR #22), `#18` (PR #21), `#24` (PR #25 — live VPS Caddy perms/ACME bug caught and fixed during bootstrap), `#19` (PR #26).
+- **Next Sprint Seed (Ready on Go-Ahead):** Proceed to staged **Sprint 5** above (100% RU body localization, Saved Wishlist drawer, `wp_ws_emails` outbox + printable 54-FZ fiscal receipt, Makie `#F4F4F2` hover curtain), plus optional custom domain cutover (re-running `scripts/vps-bootstrap.sh --site-domain <custom-domain>`) and live production Tochka keys when ready.
+
+---
+
 ## Sprint 4 — Bilingual RU/EN Storefront, Self-Service Order Lookup, SEO JSON-LD & OpenGraph, Newsletter DB, 3-Plate Colorway Sync & Lightbox/Receipt Polish (Completed — CEO Grade: A)
 
 ### CEO Audit Summary (`http://127.0.0.1:8081`, commit `f7c1c73`)
