@@ -1,0 +1,21 @@
+# Four frozen sprint snapshots, each on its own port. Bind 127.0.0.1 only (use SSH tunnel).
+# Prepare contexts first:  ./scripts/docker-sprints.sh build
+x-sprint: &sprint
+  restart: unless-stopped
+services:
+  sprint1:
+    <<: *sprint
+    build: { context: .docker-sprints/sprint-1, dockerfile: Dockerfile, args: { PORT: "8101" } }
+    ports: ["127.0.0.1:8101:8101"]
+  sprint2:
+    <<: *sprint
+    build: { context: .docker-sprints/sprint-2, dockerfile: Dockerfile, args: { PORT: "8102" } }
+    ports: ["127.0.0.1:8102:8102"]
+  sprint3:
+    <<: *sprint
+    build: { context: .docker-sprints/sprint-3, dockerfile: Dockerfile, args: { PORT: "8103" } }
+    ports: ["127.0.0.1:8103:8103"]
+  sprint4:
+    <<: *sprint
+    build: { context: .docker-sprints/sprint-4, dockerfile: Dockerfile, args: { PORT: "8104" } }
+    ports: ["127.0.0.1:8104:8104"]
