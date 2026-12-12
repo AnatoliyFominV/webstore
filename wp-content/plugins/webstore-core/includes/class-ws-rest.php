@@ -80,6 +80,24 @@ final class WS_Rest
             'permission_callback' => '__return_true',
             'callback'            => [self::class, 'get_order'],
         ]);
+
+        register_rest_route(self::NAMESPACE, '/orders/(?P<order_number>[A-Za-z0-9\-]+)/retry-payment', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'permission_callback' => '__return_true',
+            'callback'            => [self::class, 'retry_order_payment'],
+        ]);
+
+        register_rest_route(self::NAMESPACE, '/orders/(?P<order_number>[A-Za-z0-9\-]+)/restore-cart', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'permission_callback' => '__return_true',
+            'callback'            => [self::class, 'restore_order_cart'],
+        ]);
+
+        register_rest_route(self::NAMESPACE, '/restock-alerts', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'permission_callback' => '__return_true',
+            'callback'            => [self::class, 'create_restock_alert'],
+        ]);
     }
 
     public static function get_products(WP_REST_Request $request): WP_REST_Response
@@ -259,5 +277,71 @@ final class WS_Rest
         }
 
         return new WP_REST_Response($safe_order, 200);
+    }
+
+    public static function retry_order_payment(WP_REST_Request $request)
+    {
+        $order_number = sanitize_text_field((string) $request->get_param('order_number'));
+        $params       = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $token = (string) ($params['token'] ?? $request->get_param('token') ?? '');
+        $raw_modes = $params['payment_modes'] ?? ($params['payment_mode'] ?? null);
+        $payment_modes = null;
+        if (is_string($raw_modes) && trim($raw_modes) !== '') {
+            $payment_modes = array_map('trim', explode(',', $raw_modes));
+        } elseif (is_array($raw_modes) && !empty($raw_modes)) {
+            $payment_modes = $raw_modes;
+        }
+
+        $result = WS_Orders::retry_payment($order_number, $token, $payment_modes);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return new WP_REST_Response($result, 200);
+    }
+
+    public static function restore_order_cart(WP_REST_Request $request)
+    {
+        $order_number = sanitize_text_field((string) $request->get_param('order_number'));
+        $params       = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $token   = (string) ($params['token'] ?? $request->get_param('token') ?? '');
+        $cart_id = WS_Cart::resolve_cart_id($request, false);
+
+        $result = WS_Orders::restore_cart_from_order($order_number, $token, $cart_id);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        $response = new WP_REST_Response($result, 200);
+        if (!empty($result['cart_token'])) {
+            $response->header('X-WS-Cart-Token', (string) $result['cart_token']);
+        }
+        return $response;
+    }
+
+    public static function create_restock_alert(WP_REST_Request $request)
+    {
+        $params = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $variant_id = (int) ($params['variant_id'] ?? 0);
+        $email      = (string) ($params['email'] ?? '');
+
+        $result = WS_Catalog::subscribe_restock_alert($variant_id, $email);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return new WP_REST_Response($result, 201);
     }
 }

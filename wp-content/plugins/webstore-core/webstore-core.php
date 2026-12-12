@@ -39,6 +39,31 @@ if (is_admin()) {
 }
 
 // -----------------------------------------------------------------------------
+// WP-Cron Maintenance: Expire Stale Reservations & Reconcile Pending Payments
+// -----------------------------------------------------------------------------
+
+add_filter('cron_schedules', static function (array $schedules): array {
+    if (!isset($schedules['ws_every_5_min'])) {
+        $schedules['ws_every_5_min'] = [
+            'interval' => 300,
+            'display'  => 'Every 5 Minutes (Webstore Maintenance)',
+        ];
+    }
+    return $schedules;
+});
+
+add_action('init', static function (): void {
+    if (function_exists('wp_next_scheduled') && !wp_next_scheduled('webstore_cron_maintenance')) {
+        wp_schedule_event(time() + 300, 'ws_every_5_min', 'webstore_cron_maintenance');
+    }
+});
+
+add_action('webstore_cron_maintenance', static function (): void {
+    WS_Orders::expire_stale_reservations(30);
+    do_action('webstore_reconcile_payments');
+});
+
+// -----------------------------------------------------------------------------
 // Theme & Template SSR Helper Functions
 // -----------------------------------------------------------------------------
 

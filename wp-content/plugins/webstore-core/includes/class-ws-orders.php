@@ -304,6 +304,10 @@ final class WS_Orders
                 $wpdb->query('COMMIT');
                 $in_tx = false;
             }
+
+            if ($discount_kopecks > 0 && $active_promo !== '' && function_exists('update_option')) {
+                update_option('ws_order_promo_' . $order_id, strtoupper(trim($active_promo)), false);
+            }
         } catch (Throwable $e) {
             if ($in_tx) {
                 $wpdb->query('ROLLBACK');
@@ -508,6 +512,10 @@ final class WS_Orders
                 $wpdb->query('COMMIT');
                 $in_tx = false;
             }
+
+            if ($discount_kopecks > 0 && $active_promo !== '' && function_exists('update_option')) {
+                update_option('ws_order_promo_' . $order_id, strtoupper(trim($active_promo)), false);
+            }
         } catch (Throwable $e) {
             if ($in_tx) {
                 $wpdb->query('ROLLBACK');
@@ -574,6 +582,235 @@ final class WS_Orders
         );
 
         return true;
+    }
+
+    /**
+     * Retry payment for an unpaid order (reuses active link or creates a fresh Tochka link if mode changed).
+     *
+     * @param string[]|null $payment_modes
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function retry_payment(string $order_number, string $token, ?array $payment_modes = null)
+    {
+        $order = self::get_order_by_number($order_number, $token, false);
+        if ($order === null) {
+            return new WP_Error('order_not_found', 'Order not found or invalid access token.', ['status' => 404]);
+        }
+
+        if (!in_array($order['status'], ['pending', 'awaiting_payment'], true)) {
+            return new WP_Error(
+                'order_not_payable',
+                sprintf('Order %s cannot be retried (current status: %s).', $order['order_number'], $order['status']),
+                ['status' => 409]
+            );
+        }
+
+        $order_url = add_query_arg([
+            'order' => $order['order_number'],
+            'token' => $order['access_token'],
+        ], home_url('/order-confirmation/'));
+
+        $requested_modes = null;
+        if (is_array($payment_modes) && !empty($payment_modes)) {
+            $requested_modes = array_values(array_unique(array_intersect(
+                array_map('strtolower', array_map('strval', $payment_modes)),
+                self::VALID_PAYMENT_MODES
+            )));
+        }
+
+        $current_modes = array_values(array_filter(array_map('trim', explode(',', (string) $order['payment_mode']))));
+        $modes_changed = !empty($requested_modes) && ($requested_modes !== $current_modes);
+
+        if (!$modes_changed && !empty($order['tochka_payment_link']) && !empty($order['tochka_operation_id'])) {
+            return [
+                'order_id'      => $order['id'],
+                'order_number'  => $order['order_number'],
+                'status'        => 'awaiting_payment',
+                'total_kopecks' => $order['total_kopecks'],
+                'currency'      => $order['currency'],
+                'operation_id'  => $order['tochka_operation_id'],
+                'payment_link'  => $order['tochka_payment_link'],
+                'order_url'     => $order_url,
+            ];
+        }
+
+        $modes = !empty($requested_modes) ? $requested_modes : (!empty($current_modes) ? $current_modes : ['card', 'sbp']);
+        $payment_result = apply_filters('webstore_initiate_payment', null, $order, $order['items'], $modes);
+        if (is_wp_error($payment_result)) {
+            return $payment_result;
+        }
+
+        $operation_id = is_array($payment_result) ? (string) ($payment_result['operation_id'] ?? '') : '';
+        $payment_link = is_array($payment_result) ? (string) ($payment_result['payment_link'] ?? '') : '';
+
+        global $wpdb;
+        $orders_table = WS_Schema::table('orders');
+        $wpdb->update(
+            $orders_table,
+            [
+                'status'              => 'awaiting_payment',
+                'payment_mode'        => implode(',', $modes),
+                'tochka_operation_id' => $operation_id ?: $order['tochka_operation_id'],
+                'tochka_payment_link' => $payment_link ?: $order['tochka_payment_link'],
+                'updated_at'          => gmdate('Y-m-d H:i:s'),
+            ],
+            ['id' => (int) $order['id']]
+        );
+
+        return [
+            'order_id'      => $order['id'],
+            'order_number'  => $order['order_number'],
+            'status'        => 'awaiting_payment',
+            'total_kopecks' => $order['total_kopecks'],
+            'currency'      => $order['currency'],
+            'operation_id'  => $operation_id ?: (string) $order['tochka_operation_id'],
+            'payment_link'  => $payment_link ?: (string) $order['tochka_payment_link'],
+            'order_url'     => $order_url,
+        ];
+    }
+
+    /**
+     * Cancel an unpaid order, release reserved_qty atomically, and restore its items + promo into the shopper's cart.
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function restore_cart_from_order(string $order_number, string $token, ?string $existing_cart_id = null)
+    {
+        $order = self::get_order_by_number($order_number, $token, false);
+        if ($order === null) {
+            return new WP_Error('order_not_found', 'Order not found or invalid access token.', ['status' => 404]);
+        }
+
+        if (!in_array($order['status'], ['pending', 'awaiting_payment'], true)) {
+            return new WP_Error(
+                'order_cannot_restore',
+                sprintf('Order %s cannot be restored to bag (current status: %s).', $order['order_number'], $order['status']),
+                ['status' => 409]
+            );
+        }
+
+        // Cancel unpaid order -> atomically releases reserved_qty
+        self::update_status((int) $order['id'], 'cancelled');
+
+        $cart_id = ($existing_cart_id !== null && WS_Cart::cart_exists($existing_cart_id))
+            ? $existing_cart_id
+            : WS_Cart::create_cart();
+
+        foreach ($order['items'] as $item) {
+            $vid = (int) $item['variant_id'];
+            $qty = max(1, (int) $item['quantity']);
+            $variant = WS_Catalog::get_variant_by_id($vid);
+            if ($variant === null || !$variant['is_active'] || $variant['available_qty'] <= 0) {
+                continue;
+            }
+            $clamped_qty = min($qty, $variant['available_qty']);
+            WS_Cart::add_item($cart_id, $vid, $clamped_qty);
+        }
+
+        $saved_promo = function_exists('get_option') ? (string) get_option('ws_order_promo_' . (int) $order['id'], '') : '';
+        if ($saved_promo !== '') {
+            WS_Cart::apply_promo($cart_id, $saved_promo, (string) $order['shipping_method']);
+        }
+
+        WS_Cart::set_cart_cookie($cart_id);
+        $cart_data = WS_Cart::get_cart_data($cart_id, (string) $order['shipping_method']);
+        $cart_data['restored_order_number'] = $order['order_number'];
+
+        return $cart_data;
+    }
+
+    /**
+     * Expire unpaid orders older than $ttl_minutes, cancelling them and releasing reserved_qty.
+     */
+    public static function expire_stale_reservations(int $ttl_minutes = 30): int
+    {
+        global $wpdb;
+        $orders_table = WS_Schema::table('orders');
+        $cutoff       = gmdate('Y-m-d H:i:s', time() - max(1, $ttl_minutes) * 60);
+
+        $stale_ids = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT id FROM {$orders_table} WHERE status IN ('pending', 'awaiting_payment') AND created_at < %s ORDER BY id ASC LIMIT 100",
+                $cutoff
+            )
+        );
+
+        if (!is_array($stale_ids) || empty($stale_ids)) {
+            return 0;
+        }
+
+        $expired = 0;
+        foreach ($stale_ids as $oid) {
+            if (self::update_status((int) $oid, 'cancelled')) {
+                $expired++;
+            }
+        }
+
+        return $expired;
+    }
+
+    /**
+     * Refund a paid order via the active payment gateway, log api_refund, mark refunded, and restore stock_qty.
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function refund_order(int $order_id)
+    {
+        $order = self::get_order_by_id($order_id);
+        if ($order === null) {
+            return new WP_Error('order_not_found', 'Order not found.', ['status' => 404]);
+        }
+
+        if (!in_array($order['status'], ['paid', 'processing', 'shipped'], true)) {
+            return new WP_Error(
+                'order_not_refundable',
+                sprintf('Order %s cannot be refunded from status "%s".', $order['order_number'], $order['status']),
+                ['status' => 409]
+            );
+        }
+
+        $refund_result = apply_filters('webstore_refund_payment', null, $order);
+        if (is_wp_error($refund_result)) {
+            return $refund_result;
+        }
+
+        global $wpdb;
+        $orders_table   = WS_Schema::table('orders');
+        $items_table    = WS_Schema::table('order_items');
+        $variants_table = WS_Schema::table('variants');
+        $now            = gmdate('Y-m-d H:i:s');
+
+        $wpdb->update(
+            $orders_table,
+            ['status' => 'refunded', 'updated_at' => $now],
+            ['id' => $order_id]
+        );
+
+        // Restore stock_qty for refunded items
+        $items = $wpdb->get_results(
+            $wpdb->prepare("SELECT variant_id, quantity FROM {$items_table} WHERE order_id = %d", $order_id),
+            ARRAY_A
+        );
+        if (is_array($items)) {
+            foreach ($items as $item) {
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE {$variants_table} SET stock_qty = stock_qty + %d, updated_at = %s WHERE id = %d",
+                        (int) $item['quantity'],
+                        $now,
+                        (int) $item['variant_id']
+                    )
+                );
+            }
+        }
+
+        return [
+            'ok'           => true,
+            'order_id'     => $order_id,
+            'order_number' => $order['order_number'],
+            'status'       => 'refunded',
+            'gateway'      => $refund_result,
+        ];
     }
 
     /**
