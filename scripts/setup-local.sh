@@ -42,9 +42,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-export SITE_URL="${SITE_URL:-http://${HOST}:${PORT}}"
-export WEBSTORE_TOCHKA_MODE="${WEBSTORE_TOCHKA_MODE:-sandbox}"
-export WP_DEBUG="${WP_DEBUG:-true}"
+EXPLICIT_SITE_URL="${SITE_URL:-}"
+EXPLICIT_TOCHKA_MODE="${WEBSTORE_TOCHKA_MODE:-}"
+EXPLICIT_WP_DEBUG="${WP_DEBUG:-}"
 
 # Load .env if present (without overriding explicitly exported env vars)
 if [[ -f "$ROOT_DIR/.env" ]]; then
@@ -53,6 +53,20 @@ if [[ -f "$ROOT_DIR/.env" ]]; then
   source "$ROOT_DIR/.env"
   set +a
 fi
+
+if [[ -n "$EXPLICIT_SITE_URL" ]]; then
+  SITE_URL="$EXPLICIT_SITE_URL"
+fi
+if [[ -n "$EXPLICIT_TOCHKA_MODE" ]]; then
+  WEBSTORE_TOCHKA_MODE="$EXPLICIT_TOCHKA_MODE"
+fi
+if [[ -n "$EXPLICIT_WP_DEBUG" ]]; then
+  WP_DEBUG="$EXPLICIT_WP_DEBUG"
+fi
+
+export SITE_URL="${SITE_URL:-http://${HOST}:${PORT}}"
+export WEBSTORE_TOCHKA_MODE="${WEBSTORE_TOCHKA_MODE:-sandbox}"
+export WP_DEBUG="${WP_DEBUG:-true}"
 
 mkdir -p "$LOCAL_WP_DIR" "$CACHE_DIR"
 
@@ -117,17 +131,23 @@ if [[ -d "$ROOT_DIR/wp-content/themes/webstore-atelier" ]]; then
   ln -s "$ROOT_DIR/wp-content/themes/webstore-atelier" "$WP_DIR/wp-content/themes/webstore-atelier"
 fi
 
-# 5. Generate wp-config.php reading environment variables
-if [[ ! -f "$WP_DIR/wp-config.php" ]]; then
-  echo "==> Generating wp-config.php (SQLite + env-driven Tochka config)..."
-  AUTH_SALTS="$(php -r '
-    $keys = ["AUTH_KEY","SECURE_AUTH_KEY","LOGGED_IN_KEY","NONCE_KEY","AUTH_SALT","SECURE_AUTH_SALT","LOGGED_IN_SALT","NONCE_SALT"];
-    foreach ($keys as $k) {
+# 5. Generate/refresh wp-config.php reading environment variables (preserving existing auth salts)
+echo "==> Generating wp-config.php (SQLite + reverse-proxy HTTPS + env-driven Tochka config)..."
+AUTH_SALTS="$(php -r '
+  $keys = ["AUTH_KEY","SECURE_AUTH_KEY","LOGGED_IN_KEY","NONCE_KEY","AUTH_SALT","SECURE_AUTH_SALT","LOGGED_IN_SALT","NONCE_SALT"];
+  $existing = (isset($argv[1]) && is_file($argv[1])) ? (string) file_get_contents($argv[1]) : "";
+  foreach ($keys as $k) {
+    if ($existing !== "" && preg_match("/define\(\x27" . preg_quote($k, "/") . "\x27,\s*\x27([^\x27]+)\x27\);/", $existing, $m)) {
+      echo "define(\x27" . $k . "\x27, \x27" . $m[1] . "\x27);\n";
+    } else {
       echo "define(\x27" . $k . "\x27, \x27" . bin2hex(random_bytes(32)) . "\x27);\n";
     }
-  ')"
+  }
+' "$WP_DIR/wp-config.php")"
 
-  cat > "$WP_DIR/wp-config.php" <<EOF
+DEFAULT_SITE_URL_PHP="$(php -r 'echo var_export(rtrim($argv[1], "/"), true);' "$SITE_URL")"
+
+cat > "$WP_DIR/wp-config.php" <<EOF
 <?php
 define('DB_NAME', 'webstore_sqlite');
 define('DB_USER', 'sqlite');
@@ -141,13 +161,29 @@ define('DB_FILE', '.ht.sqlite');
 
 \$table_prefix = 'wp_';
 
+// Reverse-proxy HTTPS normalization (Caddy / Python TLS proxy / Nginx) before wp-settings.php loads
+\$ws_forwarded_proto = isset(\$_SERVER['HTTP_X_FORWARDED_PROTO'])
+    ? strtolower(trim(explode(',', (string) \$_SERVER['HTTP_X_FORWARDED_PROTO'])[0]))
+    : '';
+\$ws_forwarded_ssl = isset(\$_SERVER['HTTP_X_FORWARDED_SSL'])
+    ? strtolower(trim((string) \$_SERVER['HTTP_X_FORWARDED_SSL']))
+    : '';
+if (\$ws_forwarded_proto === 'https' || \$ws_forwarded_ssl === 'on' || \$ws_forwarded_ssl === '1') {
+    \$_SERVER['HTTPS'] = 'on';
+    \$_SERVER['SERVER_PORT'] = 443;
+}
+
 \$ws_env = static function (string \$key, string \$default = ''): string {
     \$v = getenv(\$key);
     return (\$v !== false && \$v !== '') ? (string) \$v : \$default;
 };
 
-define('WP_SITEURL', rtrim(\$ws_env('SITE_URL', 'http://127.0.0.1:8080'), '/'));
-define('WP_HOME', rtrim(\$ws_env('SITE_URL', 'http://127.0.0.1:8080'), '/'));
+\$ws_site_url = rtrim(\$ws_env('SITE_URL', ${DEFAULT_SITE_URL_PHP}), '/');
+define('WP_SITEURL', \$ws_site_url);
+define('WP_HOME', \$ws_site_url);
+if (stripos(\$ws_site_url, 'https://') === 0) {
+    define('FORCE_SSL_ADMIN', true);
+}
 define('WP_DEBUG', filter_var(\$ws_env('WP_DEBUG', 'true'), FILTER_VALIDATE_BOOLEAN));
 define('WP_DEBUG_LOG', true);
 define('WP_DEBUG_DISPLAY', false);
@@ -174,7 +210,6 @@ if (!defined('ABSPATH')) {
 }
 require_once ABSPATH . 'wp-settings.php';
 EOF
-fi
 
 # 6. Auto-initialize WordPress, activate plugins/theme, create pages, and seed catalog
 echo "==> Bootstrapping WordPress + SQLite schema + editorial catalog..."

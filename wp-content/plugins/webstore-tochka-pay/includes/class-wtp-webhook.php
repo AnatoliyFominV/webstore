@@ -14,11 +14,71 @@ final class WTP_Webhook
     {
         add_action('rest_api_init', static function (): void {
             register_rest_route('webstore-tochka/v1', '/webhook', [
-                'methods'             => WP_REST_Server::CREATABLE,
-                'permission_callback' => '__return_true',
-                'callback'            => [self::class, 'handle_rest_request'],
+                [
+                    'methods'             => WP_REST_Server::CREATABLE,
+                    'permission_callback' => '__return_true',
+                    'callback'            => [self::class, 'handle_rest_request'],
+                ],
+                [
+                    'methods'             => WP_REST_Server::READABLE,
+                    'permission_callback' => '__return_true',
+                    'callback'            => [self::class, 'handle_readiness_request'],
+                ],
             ]);
         });
+    }
+
+    /**
+     * Pure, testable readiness probe payload for Tochka webhook URL verification (GET/HEAD).
+     *
+     * @return array{http_status: int, body: array<string, mixed>}
+     */
+    public static function build_readiness_response(?bool $is_https = null): array
+    {
+        if ($is_https === null) {
+            if (function_exists('webstore_is_https_request')) {
+                $is_https = webstore_is_https_request();
+            } elseif (function_exists('is_ssl') && is_ssl()) {
+                $is_https = true;
+            } elseif (function_exists('webstore_detect_https_from_server')) {
+                $is_https = webstore_detect_https_from_server($_SERVER);
+            } else {
+                $proto = isset($_SERVER['HTTP_X_FORWARDED_PROTO'])
+                    ? strtolower(trim(explode(',', (string) $_SERVER['HTTP_X_FORWARDED_PROTO'])[0]))
+                    : '';
+                $ssl = isset($_SERVER['HTTP_X_FORWARDED_SSL'])
+                    ? strtolower(trim((string) $_SERVER['HTTP_X_FORWARDED_SSL']))
+                    : '';
+                $https = isset($_SERVER['HTTPS'])
+                    ? strtolower(trim((string) $_SERVER['HTTPS']))
+                    : '';
+                $is_https = (
+                    $https === 'on'
+                    || $https === '1'
+                    || (isset($_SERVER['SERVER_PORT']) && trim((string) $_SERVER['SERVER_PORT']) === '443')
+                    || $proto === 'https'
+                    || $ssl === 'on'
+                    || $ssl === '1'
+                );
+            }
+        }
+
+        return [
+            'http_status' => 200,
+            'body'        => [
+                'ok'           => true,
+                'status'       => 'ready',
+                'provider'     => 'tochka',
+                'webhook_type' => 'acquiringInternetPayment',
+                'https'        => $is_https,
+            ],
+        ];
+    }
+
+    public static function handle_readiness_request(): WP_REST_Response
+    {
+        $result = self::build_readiness_response();
+        return new WP_REST_Response($result['body'], (int) $result['http_status']);
     }
 
     public static function handle_rest_request(WP_REST_Request $request): WP_REST_Response
