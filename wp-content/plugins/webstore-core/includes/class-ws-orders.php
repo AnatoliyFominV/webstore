@@ -512,10 +512,6 @@ final class WS_Orders
                 $wpdb->query('COMMIT');
                 $in_tx = false;
             }
-
-            if ($discount_kopecks > 0 && $active_promo !== '' && function_exists('update_option')) {
-                update_option('ws_order_promo_' . $order_id, strtoupper(trim($active_promo)), false);
-            }
         } catch (Throwable $e) {
             if ($in_tx) {
                 $wpdb->query('ROLLBACK');
