@@ -195,13 +195,26 @@ final class WS_Catalog
             array_unshift($gallery, $image);
         }
 
-        // Per-colorway studio plate map (color_name => url)
+        // Per-colorway studio plate map (color_name => url) & 3-plate galleries (color_name => [front, detail, tailoring])
         $color_images_meta = get_post_meta($post_id, '_ws_color_images', true);
         $color_images = [];
         if (is_array($color_images_meta)) {
             foreach ($color_images_meta as $cname => $curl) {
                 if (is_string($cname) && is_string($curl) && $curl !== '') {
                     $color_images[$cname] = $curl;
+                }
+            }
+        }
+
+        $color_galleries_meta = get_post_meta($post_id, '_ws_color_galleries', true);
+        $color_galleries = [];
+        if (is_array($color_galleries_meta)) {
+            foreach ($color_galleries_meta as $cname => $cg) {
+                if (is_string($cname) && is_array($cg)) {
+                    $clean_cg = array_values(array_filter(array_map('strval', $cg)));
+                    if (!empty($clean_cg)) {
+                        $color_galleries[$cname] = $clean_cg;
+                    }
                 }
             }
         }
@@ -220,16 +233,19 @@ final class WS_Catalog
 
         foreach ($variants as $idx => $v) {
             $color_img = $color_images[$v['color_name']] ?? ($image ?: '');
-            $variants[$idx]['image'] = $color_img;
+            $color_gal = $color_galleries[$v['color_name']] ?? $gallery;
+            $variants[$idx]['image']   = $color_img;
+            $variants[$idx]['gallery'] = $color_gal;
 
             if ($v['available_qty'] > 0 && $v['is_active']) {
                 $in_stock = true;
             }
             if ($v['color_name'] !== '' && !isset($colors_map[$v['color_name']])) {
                 $colors_map[$v['color_name']] = [
-                    'name'  => $v['color_name'],
-                    'hex'   => $v['color_hex'] ?: '#D9D2C5',
-                    'image' => $color_img,
+                    'name'    => $v['color_name'],
+                    'hex'     => $v['color_hex'] ?: '#D9D2C5',
+                    'image'   => $color_img,
+                    'gallery' => $color_gal,
                 ];
             }
             if ($v['size'] !== '' && !in_array($v['size'], $sizes_list, true)) {
@@ -546,6 +562,60 @@ final class WS_Catalog
             'email'              => $clean_email,
             'already_subscribed' => false,
             'message'            => 'We will notify you quietly by email as soon as this size returns.',
+        ];
+    }
+
+    /**
+     * Subscribe an email address to the Atelier mailing list (persisted idempotently in wp_ws_subscribers).
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function subscribe_newsletter(string $email, string $locale = 'en')
+    {
+        $clean_email = sanitize_email(strtolower(trim($email)));
+        if (!is_email($clean_email)) {
+            return new WP_Error('invalid_email', 'Please enter a valid email address.', ['status' => 400]);
+        }
+
+        $clean_locale = strtolower(trim($locale)) === 'ru' ? 'ru' : 'en';
+
+        global $wpdb;
+        $table = WS_Schema::table('subscribers');
+
+        $existing = $wpdb->get_row(
+            $wpdb->prepare("SELECT id, locale FROM {$table} WHERE email = %s LIMIT 1", $clean_email),
+            ARRAY_A
+        );
+
+        if (is_array($existing)) {
+            if ((string) ($existing['locale'] ?? '') !== $clean_locale) {
+                $wpdb->update($table, ['locale' => $clean_locale], ['id' => (int) $existing['id']]);
+            }
+            return [
+                'ok'                 => true,
+                'email'              => $clean_email,
+                'locale'             => $clean_locale,
+                'already_subscribed' => true,
+                'message'            => $clean_locale === 'ru'
+                    ? 'Этот адрес уже подписан на рассылку ATELIER.'
+                    : 'You are already subscribed to the ATELIER mailing list.',
+            ];
+        }
+
+        $wpdb->insert($table, [
+            'email'      => $clean_email,
+            'locale'     => $clean_locale,
+            'created_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        return [
+            'ok'                 => true,
+            'email'              => $clean_email,
+            'locale'             => $clean_locale,
+            'already_subscribed' => false,
+            'message'            => $clean_locale === 'ru'
+                ? 'Благодарим за подписку. Мы будем писать редко и по делу.'
+                : 'Thank you for joining. Seasonal dispatches only.',
         ];
     }
 

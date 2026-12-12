@@ -11,7 +11,7 @@ if (!defined('ABSPATH') && !defined('WEBSTORE_STANDALONE_TEST')) {
  */
 final class WS_Schema
 {
-    public const DB_VERSION = '1.1.0';
+    public const DB_VERSION = '1.2.0';
 
     /**
      * Return the SQLite-native DDL statements for all webstore tables.
@@ -125,6 +125,13 @@ final class WS_Schema
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 notified_at TEXT DEFAULT NULL,
                 UNIQUE(variant_id, email)
+            )",
+
+            "CREATE TABLE IF NOT EXISTS {$p}ws_subscribers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                locale TEXT NOT NULL DEFAULT 'en',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
             )",
         ];
     }
@@ -262,6 +269,15 @@ final class WS_Schema
                 notified_at VARCHAR(32) DEFAULT NULL,
                 PRIMARY KEY (id),
                 UNIQUE KEY uq_ws_restock_variant_email (variant_id, email)
+            )",
+
+            "CREATE TABLE IF NOT EXISTS {$p}ws_subscribers (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                email VARCHAR(255) NOT NULL,
+                locale VARCHAR(8) NOT NULL DEFAULT 'en',
+                created_at VARCHAR(32) NOT NULL DEFAULT '',
+                PRIMARY KEY (id),
+                UNIQUE KEY uq_ws_subscribers_email (email)
             )",
         ];
     }

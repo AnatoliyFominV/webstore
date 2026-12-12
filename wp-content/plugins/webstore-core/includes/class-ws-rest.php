@@ -75,6 +75,12 @@ final class WS_Rest
             'callback'            => [self::class, 'checkout'],
         ]);
 
+        register_rest_route(self::NAMESPACE, '/orders/lookup', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'permission_callback' => '__return_true',
+            'callback'            => [self::class, 'lookup_order'],
+        ]);
+
         register_rest_route(self::NAMESPACE, '/orders/(?P<order_number>[A-Za-z0-9\-]+)', [
             'methods'             => WP_REST_Server::READABLE,
             'permission_callback' => '__return_true',
@@ -97,6 +103,12 @@ final class WS_Rest
             'methods'             => WP_REST_Server::CREATABLE,
             'permission_callback' => '__return_true',
             'callback'            => [self::class, 'create_restock_alert'],
+        ]);
+
+        register_rest_route(self::NAMESPACE, '/newsletter', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'permission_callback' => '__return_true',
+            'callback'            => [self::class, 'subscribe_newsletter'],
         ]);
     }
 
@@ -338,6 +350,45 @@ final class WS_Rest
         $email      = (string) ($params['email'] ?? '');
 
         $result = WS_Catalog::subscribe_restock_alert($variant_id, $email);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return new WP_REST_Response($result, 201);
+    }
+
+    public static function lookup_order(WP_REST_Request $request): WP_REST_Response
+    {
+        $params = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $order_number = (string) ($params['order_number'] ?? '');
+        $email        = (string) ($params['email'] ?? '');
+
+        $order = WS_Orders::lookup_by_number_and_email($order_number, $email);
+        if ($order === null) {
+            return new WP_REST_Response([
+                'code'    => 'order_not_found',
+                'message' => 'No order found matching that order number and email address.',
+            ], 404);
+        }
+
+        return new WP_REST_Response($order, 200);
+    }
+
+    public static function subscribe_newsletter(WP_REST_Request $request)
+    {
+        $params = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $email  = (string) ($params['email'] ?? '');
+        $locale = (string) ($params['locale'] ?? 'en');
+
+        $result = WS_Catalog::subscribe_newsletter($email, $locale);
         if (is_wp_error($result)) {
             return $result;
         }
