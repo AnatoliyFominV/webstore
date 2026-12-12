@@ -118,8 +118,27 @@
       return request('/products' + suffix);
     },
 
-    getCart: function () {
-      return request('/cart');
+    getProduct: function (slug) {
+      return request('/products/' + encodeURIComponent(slug));
+    },
+
+    getCart: function (shippingMethod) {
+      const qs = shippingMethod ? '?shipping_method=' + encodeURIComponent(shippingMethod) : '';
+      return request('/cart' + qs);
+    },
+
+    applyPromo: function (code, shippingMethod) {
+      return request('/cart/promo', {
+        method: 'POST',
+        body: { code: String(code || '').trim(), shipping_method: shippingMethod || 'courier' },
+      });
+    },
+
+    removePromo: function (shippingMethod) {
+      const qs = shippingMethod ? '?shipping_method=' + encodeURIComponent(shippingMethod) : '';
+      return request('/cart/promo' + qs, {
+        method: 'DELETE',
+      });
     },
 
     addCartItem: function (variantId, quantity) {

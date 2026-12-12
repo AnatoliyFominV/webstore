@@ -101,6 +101,19 @@ while (have_posts()) :
         ]];
     }
     $related_products = ws_atelier_query_products($related_args);
+    if (count($related_products) < 4) {
+        $exclude_ids = [$product_id];
+        foreach ($related_products as $rp) {
+            if ($rp instanceof WP_Post) {
+                $exclude_ids[] = (int) $rp->ID;
+            }
+        }
+        $backfill = ws_atelier_query_products([
+            'posts_per_page' => 4 - count($related_products),
+            'post__not_in' => $exclude_ids,
+        ]);
+        $related_products = array_merge($related_products, $backfill);
+    }
     ?>
     <article
         class="ws-pdp"

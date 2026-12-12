@@ -21,8 +21,20 @@
     const addressWrap = checkoutRoot.querySelector('[data-ws-address-fields]');
     const summaryItemsEl = checkoutRoot.querySelector('[data-ws-summary-items]');
     const subtotalEl = checkoutRoot.querySelector('[data-ws-summary-subtotal]');
+    const discountRowEl = checkoutRoot.querySelector('[data-ws-summary-discount-row]');
+    const discountLabelEl = checkoutRoot.querySelector('[data-ws-summary-discount-label]');
+    const discountEl = checkoutRoot.querySelector('[data-ws-summary-discount]');
     const shippingEl = checkoutRoot.querySelector('[data-ws-summary-shipping]');
     const totalEl = checkoutRoot.querySelector('[data-ws-summary-total]');
+    const promoInput = checkoutRoot.querySelector('[data-ws-promo-input]');
+    const promoApplyBtn = checkoutRoot.querySelector('[data-ws-promo-apply]');
+    const promoRemoveBtn = checkoutRoot.querySelector('[data-ws-promo-remove]');
+    const promoFeedback = checkoutRoot.querySelector('[data-ws-promo-feedback]');
+
+    function getSelectedShippingMethod() {
+      const checked = checkoutRoot.querySelector('input[name="shipping_method"]:checked');
+      return checked ? checked.value : 'courier';
+    }
 
     function updateRadioCardStyles(groupName) {
       checkoutRoot.querySelectorAll('input[name="' + groupName + '"]').forEach(function (input) {
@@ -71,6 +83,30 @@
       }
 
       if (subtotalEl) subtotalEl.textContent = API.formatRub(cart.subtotal_kopecks || 0);
+      const disc = Number(cart.discount_kopecks || 0);
+      if (discountRowEl && discountEl) {
+        if (disc > 0) {
+          discountRowEl.hidden = false;
+          if (discountLabelEl) {
+            discountLabelEl.textContent = cart.promo_code ? 'Discount (' + cart.promo_code + ')' : 'Discount';
+          }
+          discountEl.textContent = '−' + API.formatRub(disc);
+        } else {
+          discountRowEl.hidden = true;
+        }
+      }
+      if (promoInput && promoApplyBtn && promoRemoveBtn) {
+        if (cart.promo_code) {
+          promoInput.value = cart.promo_code;
+          promoInput.disabled = true;
+          promoApplyBtn.hidden = true;
+          promoRemoveBtn.hidden = false;
+        } else {
+          promoInput.disabled = false;
+          promoApplyBtn.hidden = false;
+          promoRemoveBtn.hidden = true;
+        }
+      }
       if (shippingEl) shippingEl.textContent = Number(cart.shipping_kopecks || 0) > 0 ? API.formatRub(cart.shipping_kopecks) : 'Complimentary';
       if (totalEl) totalEl.textContent = API.formatRub(cart.total_kopecks || cart.subtotal_kopecks || 0);
     }
@@ -78,15 +114,66 @@
     checkoutRoot.addEventListener('change', function (ev) {
       if (ev.target.name === 'shipping_method') {
         syncShippingVisibility();
+        if (Cart) Cart.refresh(getSelectedShippingMethod());
       }
       if (ev.target.name === 'payment_mode') {
         updateRadioCardStyles('payment_mode');
       }
     });
 
+    if (promoApplyBtn && promoInput) {
+      promoApplyBtn.addEventListener('click', async function () {
+        const code = promoInput.value.trim();
+        if (!code) return;
+        promoApplyBtn.disabled = true;
+        if (promoFeedback) {
+          promoFeedback.textContent = '';
+          promoFeedback.classList.remove('is-error');
+        }
+        try {
+          const updated = await API.applyPromo(code, getSelectedShippingMethod());
+          if (Cart && Cart.applyState) Cart.applyState(updated);
+          if (promoFeedback) {
+            promoFeedback.textContent = updated.promo_label
+              ? 'Applied: ' + updated.promo_code + ' (' + updated.promo_label + ')'
+              : 'Promo code applied.';
+          }
+        } catch (err) {
+          if (promoFeedback) {
+            promoFeedback.textContent = err.message || 'Invalid promo code.';
+            promoFeedback.classList.add('is-error');
+          }
+        } finally {
+          promoApplyBtn.disabled = false;
+        }
+      });
+    }
+
+    if (promoRemoveBtn) {
+      promoRemoveBtn.addEventListener('click', async function () {
+        promoRemoveBtn.disabled = true;
+        try {
+          const updated = await API.removePromo(getSelectedShippingMethod());
+          if (promoInput) promoInput.value = '';
+          if (Cart && Cart.applyState) Cart.applyState(updated);
+          if (promoFeedback) {
+            promoFeedback.textContent = 'Promo code removed.';
+            promoFeedback.classList.remove('is-error');
+          }
+        } catch (err) {
+          if (promoFeedback) {
+            promoFeedback.textContent = err.message || 'Could not remove promo code.';
+            promoFeedback.classList.add('is-error');
+          }
+        } finally {
+          promoRemoveBtn.disabled = false;
+        }
+      });
+    }
+
     if (Cart) {
       Cart.subscribe(renderSummary);
-      Cart.refresh();
+      Cart.refresh(getSelectedShippingMethod());
     }
     syncShippingVisibility();
     updateRadioCardStyles('payment_mode');
@@ -205,17 +292,38 @@
         ? '<p class="ws-confirmation__retry"><a class="ws-btn ws-btn--primary" href="' + API.escapeHtml(order.tochka_payment_link) + '">Complete Payment via Tochka Bank</a></p>'
         : '';
 
+      const subK = Number(order.subtotal_kopecks || 0);
+      const discK = Number(order.discount_kopecks || 0);
+      const shipK = Number(order.shipping_kopecks || 0);
+      const totK = Number(order.total_kopecks || 0);
+      const shipMethod = String(order.shipping_method || 'courier');
+      const shipMethodLabel = shipMethod.charAt(0).toUpperCase() + shipMethod.slice(1);
+      const addr = order.shipping_address || {};
+      const addrStr = [addr.city, addr.street, addr.apartment ? 'apt. ' + addr.apartment : '', addr.postal_code]
+        .filter(Boolean)
+        .join(', ');
+
+      const totalsHtml =
+        '<dl class="ws-summary-totals ws-confirmation__totals">' +
+          '<div><dt>Subtotal</dt><dd>' + API.escapeHtml(API.formatRub(subK)) + '</dd></div>' +
+          (discK > 0 ? '<div class="ws-summary-totals__discount"><dt>Discount</dt><dd>&minus;' + API.escapeHtml(API.formatRub(discK)) + '</dd></div>' : '') +
+          '<div><dt>Shipping (' + API.escapeHtml(shipMethodLabel) + ')</dt><dd>' + (shipK > 0 ? API.escapeHtml(API.formatRub(shipK)) : 'Complimentary') + '</dd></div>' +
+          '<div class="ws-summary-totals__total"><dt>Total</dt><dd>' + API.escapeHtml(API.formatRub(totK)) + '</dd></div>' +
+        '</dl>';
+
       container.innerHTML =
         '<p class="ws-eyebrow">Order Confirmation</p>' +
         '<h1 class="ws-confirmation__title">' + (isPaid ? 'Thank you for your order' : 'Order Received') + '</h1>' +
         '<div class="ws-confirmation__meta">' +
           '<div><span class="ws-meta-label">Order Number</span><strong data-ws-order-num-display>' + API.escapeHtml(order.order_number || orderNumber) + '</strong></div>' +
           '<div><span class="ws-meta-label">Status</span><span class="ws-status-badge ws-status-badge--' + API.escapeHtml(status) + '" data-ws-order-status>' + API.escapeHtml(statusLabel) + '</span></div>' +
-          '<div><span class="ws-meta-label">Total</span><strong>' + API.escapeHtml(API.formatRub(order.total_kopecks || 0)) + '</strong></div>' +
+          '<div><span class="ws-meta-label">Total</span><strong>' + API.escapeHtml(API.formatRub(totK)) + '</strong></div>' +
         '</div>' +
         (itemsHtml ? '<ul class="ws-order-items">' + itemsHtml + '</ul>' : '') +
+        totalsHtml +
         '<div class="ws-confirmation__details">' +
           '<p><strong>Client:</strong> ' + API.escapeHtml(order.customer_name || '') + ' (' + API.escapeHtml(order.customer_email || '') + ')</p>' +
+          (addrStr ? '<p><strong>Delivery:</strong> ' + API.escapeHtml(addrStr) + '</p>' : '') +
           retryHtml +
         '</div>' +
         '<div class="ws-confirmation__actions"><a class="ws-btn ws-btn--outline" href="' + API.escapeHtml(shopUrl) + '">Continue Shopping</a></div>';

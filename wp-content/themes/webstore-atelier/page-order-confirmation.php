@@ -89,12 +89,53 @@ if ($order_number !== '' && $access_token !== '' && function_exists('ws_get_orde
                         </ul>
                     <?php endif; ?>
 
+                    <?php
+                    $sub_k = (int) ($ssr_order['subtotal_kopecks'] ?? 0);
+                    $disc_k = (int) ($ssr_order['discount_kopecks'] ?? 0);
+                    $ship_k = (int) ($ssr_order['shipping_kopecks'] ?? 0);
+                    $tot_k = (int) ($ssr_order['total_kopecks'] ?? 0);
+                    $ship_method = (string) ($ssr_order['shipping_method'] ?? 'courier');
+                    $addr = is_array($ssr_order['shipping_address'] ?? null) ? $ssr_order['shipping_address'] : [];
+                    $addr_parts = array_filter([
+                        (string) ($addr['city'] ?? ''),
+                        (string) ($addr['street'] ?? ''),
+                        !empty($addr['apartment']) ? 'apt. ' . (string) $addr['apartment'] : '',
+                        (string) ($addr['postal_code'] ?? ''),
+                    ]);
+                    ?>
+                    <dl class="ws-summary-totals ws-confirmation__totals">
+                        <div>
+                            <dt><?php esc_html_e('Subtotal', 'webstore-atelier'); ?></dt>
+                            <dd><?php echo esc_html(ws_atelier_format_rub($sub_k)); ?></dd>
+                        </div>
+                        <?php if ($disc_k > 0) : ?>
+                            <div class="ws-summary-totals__discount">
+                                <dt><?php esc_html_e('Discount', 'webstore-atelier'); ?></dt>
+                                <dd>&minus;<?php echo esc_html(ws_atelier_format_rub($disc_k)); ?></dd>
+                            </div>
+                        <?php endif; ?>
+                        <div>
+                            <dt><?php echo esc_html(sprintf(__('Shipping (%s)', 'webstore-atelier'), ucfirst($ship_method))); ?></dt>
+                            <dd><?php echo $ship_k > 0 ? esc_html(ws_atelier_format_rub($ship_k)) : esc_html__('Complimentary', 'webstore-atelier'); ?></dd>
+                        </div>
+                        <div class="ws-summary-totals__total">
+                            <dt><?php esc_html_e('Total', 'webstore-atelier'); ?></dt>
+                            <dd><?php echo esc_html(ws_atelier_format_rub($tot_k)); ?></dd>
+                        </div>
+                    </dl>
+
                     <div class="ws-confirmation__details">
                         <p>
                             <strong><?php esc_html_e('Client:', 'webstore-atelier'); ?></strong>
                             <?php echo esc_html((string) ($ssr_order['customer_name'] ?? '')); ?>
                             (<?php echo esc_html((string) ($ssr_order['customer_email'] ?? '')); ?>)
                         </p>
+                        <?php if (!empty($addr_parts)) : ?>
+                            <p>
+                                <strong><?php esc_html_e('Delivery:', 'webstore-atelier'); ?></strong>
+                                <?php echo esc_html(implode(', ', $addr_parts)); ?>
+                            </p>
+                        <?php endif; ?>
                         <?php if (!$is_paid && !empty($ssr_order['tochka_payment_link'])) : ?>
                             <p class="ws-confirmation__retry">
                                 <a class="ws-btn ws-btn--primary" href="<?php echo esc_url((string) $ssr_order['tochka_payment_link']); ?>">

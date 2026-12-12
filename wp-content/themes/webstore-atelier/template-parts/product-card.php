@@ -20,6 +20,7 @@ if (!$product) {
 
 if ($product instanceof WP_Post) {
     $product_id = (int) $product->ID;
+    $slug = (string) $product->post_name;
     $title = get_the_title($product_id);
     $permalink = (string) get_permalink($product_id);
     $image = ws_atelier_get_product_image_url($product_id, 'ws-product-card');
@@ -31,6 +32,7 @@ if ($product instanceof WP_Post) {
     $sizes = $summary['sizes'];
 } elseif (is_array($product)) {
     $product_id = (int) ($product['id'] ?? 0);
+    $slug = (string) ($product['slug'] ?? '');
     $title = (string) ($product['title'] ?? '');
     $permalink = (string) ($product['permalink'] ?? '#');
     $image = (string) ($product['image'] ?? '');
@@ -71,7 +73,7 @@ $price_label = $min_price > 0 ? ws_atelier_format_rub($min_price) : __('Upon req
             <?php if (!$in_stock) : ?>
                 <span class="ws-card__badge"><?php esc_html_e('Sold Out', 'webstore-atelier'); ?></span>
             <?php endif; ?>
-            <div class="ws-card__hover-bar" aria-hidden="true">
+            <div class="ws-card__hover-bar">
                 <?php if (!empty($sizes)) : ?>
                     <span class="ws-card__hover-sizes">
                         <?php foreach ($sizes as $sz) : ?>
@@ -79,7 +81,11 @@ $price_label = $min_price > 0 ? ws_atelier_format_rub($min_price) : __('Upon req
                         <?php endforeach; ?>
                     </span>
                 <?php endif; ?>
-                <span class="ws-card__hover-price"><?php echo esc_html($price_label); ?></span>
+                <?php if ($slug !== '') : ?>
+                    <button type="button" class="ws-card__qv-btn" data-ws-quick-view="<?php echo esc_attr($slug); ?>">
+                        <?php esc_html_e('Quick View', 'webstore-atelier'); ?>
+                    </button>
+                <?php endif; ?>
             </div>
         </div>
 

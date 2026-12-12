@@ -60,12 +60,23 @@ if (function_exists('ws_get_current_cart')) {
                     <?php esc_html_e('Lookbook', 'webstore-atelier'); ?>
                 </a>
                 <a class="ws-nav__link<?php echo is_page('about') ? ' is-active' : ''; ?>" href="<?php echo esc_url($about_url); ?>">
-                    <?php esc_html_e('Atelier', 'webstore-atelier'); ?>
+                    <?php esc_html_e('About', 'webstore-atelier'); ?>
                 </a>
             </nav>
         </div>
 
         <div class="ws-header__right">
+            <button
+                type="button"
+                class="ws-search-trigger"
+                aria-label="<?php esc_attr_e('Search catalog', 'webstore-atelier'); ?>"
+                aria-controls="ws-search-drawer"
+                aria-expanded="false"
+                data-ws-search-toggle
+            >
+                <?php esc_html_e('SEARCH', 'webstore-atelier'); ?>
+            </button>
+
             <button
                 type="button"
                 class="ws-icon-btn ws-header__menu-toggle"
@@ -91,11 +102,30 @@ if (function_exists('ws_get_current_cart')) {
     </div>
 </header>
 
+<div class="ws-search-drawer" id="ws-search-drawer" hidden aria-hidden="true">
+    <div class="ws-search-drawer__inner">
+        <form class="ws-search-drawer__form" role="search" data-ws-search-form>
+            <label class="ws-sr-only" for="ws-search-input"><?php esc_html_e('Search products', 'webstore-atelier'); ?></label>
+            <input
+                id="ws-search-input"
+                class="ws-search-drawer__input"
+                type="search"
+                name="search"
+                autocomplete="off"
+                placeholder="<?php esc_attr_e('Search pieces, fabrics, colors…', 'webstore-atelier'); ?>"
+                data-ws-search-input
+            >
+            <button type="button" class="ws-close-btn" aria-label="<?php esc_attr_e('Close search', 'webstore-atelier'); ?>" data-ws-search-close>&times;</button>
+        </form>
+        <div class="ws-search-drawer__results" data-ws-search-results></div>
+    </div>
+</div>
+
 <div class="ws-mobile-nav" id="ws-mobile-nav" hidden aria-hidden="true">
     <div class="ws-mobile-nav__backdrop" data-ws-mobile-nav-close></div>
     <div class="ws-mobile-nav__panel" role="dialog" aria-modal="true" aria-label="<?php esc_attr_e('Navigation menu', 'webstore-atelier'); ?>">
         <div class="ws-mobile-nav__head">
-            <span class="ws-mobile-nav__title"><?php echo esc_html($site_name); ?></span>
+            <span class="ws-mobile-nav__title"><?php esc_html_e('Menu', 'webstore-atelier'); ?></span>
             <button type="button" class="ws-close-btn" aria-label="<?php esc_attr_e('Close menu', 'webstore-atelier'); ?>" data-ws-mobile-nav-close>&times;</button>
         </div>
         <nav class="ws-mobile-nav__links">
@@ -104,7 +134,7 @@ if (function_exists('ws_get_current_cart')) {
             <a href="<?php echo esc_url(add_query_arg('category', 'men', $shop_url)); ?>"><?php esc_html_e('Men', 'webstore-atelier'); ?></a>
             <a href="<?php echo esc_url(add_query_arg('category', 'accessories', $shop_url)); ?>"><?php esc_html_e('Accessories', 'webstore-atelier'); ?></a>
             <a href="<?php echo esc_url($lookbook_url); ?>"><?php esc_html_e('Lookbook', 'webstore-atelier'); ?></a>
-            <a href="<?php echo esc_url($about_url); ?>"><?php esc_html_e('Atelier', 'webstore-atelier'); ?></a>
+            <a href="<?php echo esc_url($about_url); ?>"><?php esc_html_e('About', 'webstore-atelier'); ?></a>
         </nav>
     </div>
 </div>
