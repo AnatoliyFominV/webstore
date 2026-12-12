@@ -1,0 +1,147 @@
+name: CD — Build & Deploy Webstore
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target deployment environment'
+        required: true
+        default: 'production'
+        type: choice
+        options:
+          - production
+          - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WP_VERSION: '6.7.2'
+
+jobs:
+  build-bundle:
+    name: Build Deployable WordPress + SQLite Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, sqlite3, curl, openssl, mbstring, gd, xml
+
+      - name: Verify tests before packaging
+        env:
+          WEBSTORE_TOCHKA_MODE: sandbox
+        run: |
+          chmod +x scripts/run-tests.sh
+          ./scripts/run-tests.sh
+
+      - name: Assemble WordPress + SQLite drop-in + custom wp-content
+        run: |
+          mkdir -p dist/webstore
+          curl -fsSL "https://wordpress.org/wordpress-${WP_VERSION}.tar.gz" -o /tmp/wp.tar.gz
+          tar -xzf /tmp/wp.tar.gz --strip-components=1 -C dist/webstore
+
+          # Install official WordPress SQLite Database Integration plugin & drop-in
+          curl -fsSL "https://downloads.wordpress.org/plugin/sqlite-database-integration.latest-stable.zip" -o /tmp/sqlite.zip
+          unzip -q /tmp/sqlite.zip -d dist/webstore/wp-content/plugins/
+          cp dist/webstore/wp-content/plugins/sqlite-database-integration/db.copy dist/webstore/wp-content/db.php
+          sed -i "s|{SQLITE_IMPLEMENTATION_FOLDER_PATH}|wp-content/plugins/sqlite-database-integration|g" dist/webstore/wp-content/db.php
+          sed -i "s|{SQLITE_PLUGIN}|sqlite-database-integration/load.php|g" dist/webstore/wp-content/db.php
+
+          # Copy our custom theme, plugins, and mu-plugins
+          mkdir -p dist/webstore/wp-content/themes dist/webstore/wp-content/plugins dist/webstore/wp-content/mu-plugins
+          [ -d wp-content/themes ] && cp -r wp-content/themes/* dist/webstore/wp-content/themes/ || true
+          [ -d wp-content/plugins ] && cp -r wp-content/plugins/* dist/webstore/wp-content/plugins/ || true
+          [ -d wp-content/mu-plugins ] && cp -r wp-content/mu-plugins/* dist/webstore/wp-content/mu-plugins/ || true
+
+          # Remove default stock themes except fallback
+          rm -rf dist/webstore/wp-content/plugins/akismet dist/webstore/wp-content/plugins/hello.php
+
+          # Add .htaccess hardening for SQLite database directory
+          mkdir -p dist/webstore/wp-content/database
+          printf "Require all denied\nDeny from all\n" > dist/webstore/wp-content/database/.htaccess
+
+          tar -czf dist/webstore-release.tar.gz -C dist webstore
+          ls -lh dist/webstore-release.tar.gz
+
+      - name: Upload deployable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webstore-release-${{ github.sha }}
+          path: dist/webstore-release.tar.gz
+          retention-days: 14
+
+  deploy-ssh:
+    name: Deploy to Webstore Host
+    needs: build-bundle
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'production' }}
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: webstore-release-${{ github.sha }}
+          path: dist
+
+      - name: Check deployment secrets
+        id: check_secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          if [ -n "$DEPLOY_HOST" ] && [ -n "$DEPLOY_USER" ] && [ -n "$DEPLOY_SSH_KEY" ] && [ -n "$DEPLOY_PATH" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploy secrets (DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH) not yet set. Release bundle was built and uploaded as an artifact."
+          fi
+
+      - name: Deploy via SSH + rsync (preserving SQLite DB and uploads)
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          mkdir -p ~/.ssh dist/extracted
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          tar -xzf dist/webstore-release.tar.gz -C dist/extracted
+
+          # Pre-deploy hot SQLite snapshot backup on remote host
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
+            mkdir -p '$DEPLOY_PATH/backups'
+            if [ -f '$DEPLOY_PATH/wp-content/database/.ht.sqlite' ]; then
+              php -r '\$db = new SQLite3(\"$DEPLOY_PATH/wp-content/database/.ht.sqlite\"); \$db->exec(\"VACUUM INTO \\\"$DEPLOY_PATH/backups/pre-deploy-\" . date(\"Ymd-His\") . \".sqlite\\\"\");'
+            fi
+          "
+
+          # Sync code while strictly preserving wp-config.php, SQLite database, uploads, and backups
+          rsync -az --delete \
+            --exclude='wp-config.php' \
+            --exclude='.env' \
+            --exclude='wp-content/database/' \
+            --exclude='wp-content/uploads/' \
+            --exclude='backups/' \
+            -e "ssh -i ~/.ssh/deploy_key -p $DEPLOY_PORT" \
+            dist/extracted/webstore/ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
+
+          # Post-deploy health check
+          if [ -n "$SITE_URL" ]; then
+            curl -fsS --retry 5 --retry-delay 3 "${SITE_URL}/wp-json/webstore/v1/health" | grep -q '"status":"ok"'
+          fi

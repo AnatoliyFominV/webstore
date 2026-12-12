@@ -1,0 +1,30 @@
+# Local WordPress runtime & SQLite database files
+.local-wp/
+wp-content/database/
+wp-content/uploads/
+wp-content/cache/
+wp-content/upgrade/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+wp-config.php
+
+# Build artifacts & dependencies
+dist/
+build/
+vendor/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local logs & temporary screenshots
+*.log
+tmp/
+.DS_Store
