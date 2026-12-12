@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800" role="img" aria-label="Accessories and Objects">
+  <rect width="600" height="800" fill="#F5F3EE"/>
+  <rect x="0" y="620" width="600" height="180" fill="#EAE4DA" opacity="0.7"/>
+  <!-- Draped woven linen tote -->
+  <path d="M220,260 C220,160 380,160 380,260" fill="none" stroke="#9D8E7A" stroke-width="14" stroke-linecap="round"/>
+  <path d="M168,260 L432,260 L414,560 C412,590 388,610 358,610 L242,610 C212,610 188,590 186,560 Z" fill="#D5CCB9"/>
+  <path d="M180,310 L420,310" stroke="#C0B5A0" stroke-width="1.2"/>
+  <!-- Folded sage cashmere scarf beside tote -->
+  <rect x="120" y="545" width="210" height="72" rx="14" fill="#8C9383"/>
+  <rect x="132" y="566" width="186" height="2" fill="#767D6E" opacity="0.5"/>
+</svg>

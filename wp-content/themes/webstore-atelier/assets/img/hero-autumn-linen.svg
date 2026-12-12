@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" width="1440" height="820" role="img" aria-label="Editorial Linen and Wool Silhouettes">
+  <defs>
+    <linearGradient id="studioWall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6F4EF"/>
+      <stop offset="60%" stop-color="#EEEAE1"/>
+      <stop offset="100%" stop-color="#E5DFD4"/>
+    </linearGradient>
+    <linearGradient id="sunShaft" x1="0.1" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="coatOat" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DFD7C8"/>
+      <stop offset="100%" stop-color="#C9BFA9"/>
+    </linearGradient>
+    <linearGradient id="woolCharcoal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B3834"/>
+      <stop offset="100%" stop-color="#272522"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1440" height="820" fill="url(#studioWall)"/>
+  <!-- Architectural studio window shadow & sunlight -->
+  <polygon points="0,0 560,0 820,820 120,820" fill="url(#sunShaft)"/>
+  <line x1="0" y1="670" x2="1440" y2="670" stroke="#DDD6C9" stroke-width="1"/>
+  <rect x="0" y="670" width="1440" height="150" fill="#EAE4D9" opacity="0.55"/>
+
+  <!-- Subtle gallery plinth -->
+  <rect x="860" y="540" width="380" height="170" fill="#E3DDD1"/>
+  <rect x="860" y="540" width="380" height="12" fill="#ECE7DC"/>
+
+  <!-- Garment 1: Oversized Oat Linen Overcoat silhouette (right-center) -->
+  <g transform="translate(650, 120)">
+    <!-- Soft studio shadow -->
+    <ellipse cx="145" cy="575" rx="115" ry="16" fill="#C7BEB0" opacity="0.35"/>
+    <!-- Coat body -->
+    <path d="M95,28 L195,28 L255,112 L278,340 L234,344 L218,180 L238,548 L52,548 L72,180 L56,344 L12,340 L35,112 Z" fill="url(#coatOat)"/>
+    <!-- Lapels & center seam -->
+    <path d="M145,28 L145,548" stroke="#B6AB96" stroke-width="1.2"/>
+    <path d="M95,28 L145,126 L195,28" fill="#EFEBE2" stroke="#C5B9A5" stroke-width="1"/>
+    <!-- Belt tie -->
+    <rect x="64" y="246" width="162" height="16" rx="2" fill="#CFC4B0"/>
+    <path d="M126,262 L114,348 M158,262 L172,362" stroke="#C3B7A2" stroke-width="10" stroke-linecap="round"/>
+    <!-- Buttons -->
+    <circle cx="131" cy="176" r="3.5" fill="#8C7E6B"/>
+    <circle cx="131" cy="218" r="3.5" fill="#8C7E6B"/>
+  </g>
+
+  <!-- Garment 2: Structured Charcoal Wool Jacket (far right, slightly back) -->
+  <g transform="translate(965, 195)">
+    <path d="M62,20 L148,20 L196,86 L212,260 L176,264 L164,142 L172,345 L38,345 L46,142 L34,264 L-2,260 L14,86 Z" fill="url(#woolCharcoal)"/>
+    <path d="M105,20 L105,345" stroke="#4D4943" stroke-width="1"/>
+    <path d="M62,20 L105,78 L148,20" fill="#22201D"/>
+    <!-- Patch pockets -->
+    <rect x="52" y="230" width="38" height="44" fill="#32302C" stroke="#48443E" stroke-width="1"/>
+    <rect x="120" y="230" width="38" height="44" fill="#32302C" stroke="#48443E" stroke-width="1"/>
+  </g>
+
+  <!-- Minimal ceramic vessel on plinth -->
+  <g transform="translate(1155, 456)">
+    <path d="M22,84 C6,84 4,48 16,24 L24,6 L44,6 L52,24 C64,48 62,84 46,84 Z" fill="#D4CBB9"/>
+    <ellipse cx="34" cy="6" rx="10" ry="2.5" fill="#B9AE9A"/>
+  </g>
+</svg>

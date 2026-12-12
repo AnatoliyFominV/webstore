@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800" role="img" aria-label="Women Linen Collection">
+  <rect width="600" height="800" fill="#F4F1EB"/>
+  <rect x="0" y="660" width="600" height="140" fill="#EAE4D9" opacity="0.65"/>
+  <ellipse cx="300" cy="686" rx="115" ry="14" fill="#CFC7B8" opacity="0.4"/>
+  <!-- Fluid ecru/oat dress silhouette -->
+  <path d="M242,140 L358,140 L414,225 L432,425 L392,428 L374,282 L416,668 L184,668 L226,282 L208,428 L168,425 L186,225 Z" fill="#DDD4C3"/>
+  <path d="M242,140 Q300,192 358,140" fill="#F4F1EB"/>
+  <path d="M300,174 L300,320" stroke="#BEB39F" stroke-width="1.2"/>
+  <rect x="218" y="346" width="164" height="14" fill="#CFC4B0"/>
+</svg>
