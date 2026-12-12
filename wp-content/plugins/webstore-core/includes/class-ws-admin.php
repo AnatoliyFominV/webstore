@@ -16,6 +16,7 @@ final class WS_Admin
         add_action('save_post_ws_product', [self::class, 'save_variant_metabox'], 10, 2);
         add_action('admin_menu', [self::class, 'register_admin_menus']);
         add_action('admin_post_ws_update_order_status', [self::class, 'handle_update_order_status']);
+        add_action('admin_post_ws_refund_order', [self::class, 'handle_refund_order']);
     }
 
     public static function add_variant_metabox(): void
@@ -145,6 +146,29 @@ final class WS_Admin
         exit;
     }
 
+    public static function handle_refund_order(): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die('Unauthorized', 403);
+        }
+        check_admin_referer('ws_refund_order');
+
+        $order_id = (int) ($_POST['order_id'] ?? 0);
+        if ($order_id > 0) {
+            $res = WS_Orders::refund_order($order_id);
+            if (is_wp_error($res)) {
+                wp_safe_redirect(add_query_arg([
+                    'page'         => 'ws-orders',
+                    'refund_error' => rawurlencode($res->get_error_message()),
+                ], admin_url('admin.php')));
+                exit;
+            }
+        }
+
+        wp_safe_redirect(admin_url('admin.php?page=ws-orders&refunded=1'));
+        exit;
+    }
+
     public static function render_orders_page(): void
     {
         if (!current_user_can('manage_options')) {
@@ -203,6 +227,14 @@ final class WS_Admin
                 echo '</select>';
                 echo '<button type="submit" class="button button-small">Save</button>';
                 echo '</form>';
+                if (in_array((string) $r['status'], ['paid', 'processing', 'shipped'], true) && !empty($r['tochka_operation_id'])) {
+                    echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin-top:6px;">';
+                    echo '<input type="hidden" name="action" value="ws_refund_order" />';
+                    echo '<input type="hidden" name="order_id" value="' . esc_attr((string) $r['id']) . '" />';
+                    wp_nonce_field('ws_refund_order');
+                    echo '<button type="submit" class="button button-small button-link-delete">Refund via Tochka Bank</button>';
+                    echo '</form>';
+                }
                 echo '</td>';
                 echo '</tr>';
             }

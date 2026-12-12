@@ -290,6 +290,67 @@ function ws_render_fabric_detail_svg(string $material, string $fill_hex, string 
 SVG;
 }
 
+/**
+ * Render a 3rd architectural tailoring / collar / drape close-up SVG plate (2:3)
+ * so the 2-up PDP detail row is always symmetric.
+ */
+function ws_render_tailoring_detail_svg(string $silhouette, string $fill_hex, string $accent_hex): string
+{
+    $detail = <<<SVG
+  <!-- Draped architectural collar / lapel & horn button close-up -->
+  <path d="M48 160 L300 410 L552 160 L552 836 L48 836 Z" fill="url(#tailorGrad)"/>
+  <path d="M132 64 L300 390 L214 440 L48 250 L48 64 Z" fill="{$accent_hex}" opacity="0.62"/>
+  <path d="M468 64 L300 390 L386 440 L552 250 L552 64 Z" fill="{$fill_hex}" opacity="0.92"/>
+  <path d="M300 390 L300 836" stroke="rgba(45,42,38,0.16)" stroke-width="1.6"/>
+  <line x1="286" y1="400" x2="286" y2="836" stroke="rgba(45,42,38,0.12)" stroke-width="1" stroke-dasharray="5 5"/>
+  <circle cx="342" cy="515" r="16" fill="{$accent_hex}" opacity="0.88"/>
+  <circle cx="337" cy="511" r="2.2" fill="#F4F4F2"/><circle cx="347" cy="511" r="2.2" fill="#F4F4F2"/>
+  <circle cx="337" cy="519" r="2.2" fill="#F4F4F2"/><circle cx="347" cy="519" r="2.2" fill="#F4F4F2"/>
+  <circle cx="342" cy="655" r="16" fill="{$accent_hex}" opacity="0.88"/>
+  <circle cx="337" cy="651" r="2.2" fill="#F4F4F2"/><circle cx="347" cy="651" r="2.2" fill="#F4F4F2"/>
+  <circle cx="337" cy="659" r="2.2" fill="#F4F4F2"/><circle cx="347" cy="659" r="2.2" fill="#F4F4F2"/>
+SVG;
+
+    if (in_array($silhouette, ['bag', 'scarf', 'blanket'], true)) {
+        $detail = <<<SVG
+  <!-- Folded studio corner & hand-finished edge close-up -->
+  <rect x="48" y="64" width="504" height="772" fill="url(#tailorGrad)"/>
+  <polygon points="48,64 552,64 552,470 48,610" fill="{$fill_hex}"/>
+  <polygon points="48,610 552,470 552,512 48,652" fill="{$accent_hex}" opacity="0.52"/>
+  <line x1="48" y1="628" x2="552" y2="488" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-dasharray="7 6"/>
+SVG;
+    }
+
+    return <<<SVG
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900" role="img" aria-label="Atelier tailoring and construction detail">
+  <defs>
+    <linearGradient id="tailorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="{$fill_hex}"/>
+      <stop offset="65%" stop-color="{$fill_hex}"/>
+      <stop offset="100%" stop-color="{$accent_hex}"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="#F4F4F2"/>
+  {$detail}
+</svg>
+SVG;
+}
+
+/**
+ * Derive a soft shadow accent hex by darkening a base hex by ~12%.
+ */
+function ws_darken_hex(string $hex, float $factor = 0.86): string
+{
+    $clean = ltrim(trim($hex), '#');
+    if (strlen($clean) !== 6) {
+        return '#BFB6A7';
+    }
+    $r = max(0, min(255, (int) round(hexdec(substr($clean, 0, 2)) * $factor)));
+    $g = max(0, min(255, (int) round(hexdec(substr($clean, 2, 2)) * $factor)));
+    $b = max(0, min(255, (int) round(hexdec(substr($clean, 4, 2)) * $factor)));
+    return sprintf('#%02X%02X%02X', $r, $g, $b);
+}
+
 // Generate panoramic editorial hero SVG (2.1:1)
 $hero_svg = <<<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 660" width="1400" height="660" role="img" aria-label="Atelier Autumn Winter Collection">
@@ -363,7 +424,7 @@ $seed_products = [
         'fill'        => '#DDD3C4',
         'accent'      => '#C5B8A5',
         'variants'    => [
-            ['sku' => 'WS-TRENCH-OAT-XS', 'size' => 'XS', 'color_name' => 'Oat', 'color_hex' => '#DDD3C4', 'price' => 2490000, 'stock' => 6],
+            ['sku' => 'WS-TRENCH-OAT-XS', 'size' => 'XS', 'color_name' => 'Oat', 'color_hex' => '#DDD3C4', 'price' => 2490000, 'stock' => 0],
             ['sku' => 'WS-TRENCH-OAT-S',  'size' => 'S',  'color_name' => 'Oat', 'color_hex' => '#DDD3C4', 'price' => 2490000, 'stock' => 10],
             ['sku' => 'WS-TRENCH-OAT-M',  'size' => 'M',  'color_name' => 'Oat', 'color_hex' => '#DDD3C4', 'price' => 2490000, 'stock' => 8],
             ['sku' => 'WS-TRENCH-OAT-L',  'size' => 'L',  'color_name' => 'Oat', 'color_hex' => '#DDD3C4', 'price' => 2490000, 'stock' => 5],
@@ -387,7 +448,7 @@ $seed_products = [
             ['sku' => 'WS-KNIT-ECRU-S', 'size' => 'S', 'color_name' => 'Ecru',     'color_hex' => '#E5DDD0', 'price' => 1980000, 'stock' => 9],
             ['sku' => 'WS-KNIT-ECRU-M', 'size' => 'M', 'color_name' => 'Ecru',     'color_hex' => '#E5DDD0', 'price' => 1980000, 'stock' => 12],
             ['sku' => 'WS-KNIT-CHAR-M', 'size' => 'M', 'color_name' => 'Charcoal', 'color_hex' => '#4D4D4D', 'price' => 1980000, 'stock' => 7],
-            ['sku' => 'WS-KNIT-CHAR-L', 'size' => 'L', 'color_name' => 'Charcoal', 'color_hex' => '#4D4D4D', 'price' => 1980000, 'stock' => 6],
+            ['sku' => 'WS-KNIT-CHAR-L', 'size' => 'L', 'color_name' => 'Charcoal', 'color_hex' => '#4D4D4D', 'price' => 1980000, 'stock' => 0],
         ],
     ],
     [
@@ -551,13 +612,33 @@ $seed_products = [
 $seeded_count = 0;
 $menu_order   = 1;
 foreach ($seed_products as $p) {
-    $front_file  = $p['slug'] . '-front.svg';
-    $detail_file = $p['slug'] . '-detail.svg';
+    $front_file     = $p['slug'] . '-front.svg';
+    $detail_file    = $p['slug'] . '-detail.svg';
+    $tailoring_file = $p['slug'] . '-tailoring.svg';
     file_put_contents($seed_dir . '/' . $front_file, ws_render_garment_svg($p['silhouette'], $p['fill'], $p['accent'], $p['material']));
     file_put_contents($seed_dir . '/' . $detail_file, ws_render_fabric_detail_svg($p['material'], $p['fill'], $p['accent']));
+    file_put_contents($seed_dir . '/' . $tailoring_file, ws_render_tailoring_detail_svg($p['silhouette'], $p['fill'], $p['accent']));
 
-    $front_url  = $seed_url . '/' . $front_file;
-    $detail_url = $seed_url . '/' . $detail_file;
+    $front_url     = $seed_url . '/' . $front_file;
+    $detail_url    = $seed_url . '/' . $detail_file;
+    $tailoring_url = $seed_url . '/' . $tailoring_file;
+
+    // Generate per-colorway wooden-hanger studio SVGs for dynamic swatch swapping
+    $color_images = [];
+    foreach ($p['variants'] as $v) {
+        $cname = (string) ($v['color_name'] ?? '');
+        $chex  = (string) ($v['color_hex'] ?? $p['fill']);
+        if ($cname === '' || isset($color_images[$cname])) {
+            continue;
+        }
+        $cslug = sanitize_title($cname);
+        $cfile = $p['slug'] . '-color-' . $cslug . '.svg';
+        file_put_contents(
+            $seed_dir . '/' . $cfile,
+            ws_render_garment_svg($p['silhouette'], $chex, ws_darken_hex($chex), $p['material'])
+        );
+        $color_images[$cname] = $seed_url . '/' . $cfile;
+    }
 
     $existing_posts = get_posts([
         'name'           => $p['slug'],
@@ -597,7 +678,8 @@ foreach ($seed_products as $p) {
     wp_set_object_terms($post_id, [$p['material']], 'ws_material');
 
     update_post_meta($post_id, '_ws_image_url', $front_url);
-    update_post_meta($post_id, '_ws_gallery_urls', [$front_url, $detail_url]);
+    update_post_meta($post_id, '_ws_gallery_urls', [$front_url, $detail_url, $tailoring_url]);
+    update_post_meta($post_id, '_ws_color_images', $color_images);
     update_post_meta($post_id, '_ws_composition', $p['composition']);
     update_post_meta($post_id, '_ws_fit_notes', $p['fit_notes']);
     update_post_meta($post_id, '_ws_care_instructions', $p['care']);

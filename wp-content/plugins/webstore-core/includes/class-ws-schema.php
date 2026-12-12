@@ -11,7 +11,7 @@ if (!defined('ABSPATH') && !defined('WEBSTORE_STANDALONE_TEST')) {
  */
 final class WS_Schema
 {
-    public const DB_VERSION = '1.0.0';
+    public const DB_VERSION = '1.1.0';
 
     /**
      * Return the SQLite-native DDL statements for all webstore tables.
@@ -116,6 +116,15 @@ final class WS_Schema
                 amount_kopecks INTEGER DEFAULT NULL,
                 payload_json TEXT NOT NULL,
                 received_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+
+            "CREATE TABLE IF NOT EXISTS {$p}ws_restock_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                variant_id INTEGER NOT NULL,
+                email TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                notified_at TEXT DEFAULT NULL,
+                UNIQUE(variant_id, email)
             )",
         ];
     }
@@ -243,6 +252,16 @@ final class WS_Schema
                 received_at VARCHAR(32) NOT NULL DEFAULT '',
                 PRIMARY KEY (id),
                 UNIQUE KEY uq_ws_payment_event_key (provider_event_key)
+            )",
+
+            "CREATE TABLE IF NOT EXISTS {$p}ws_restock_alerts (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                variant_id BIGINT UNSIGNED NOT NULL,
+                email VARCHAR(255) NOT NULL,
+                created_at VARCHAR(32) NOT NULL DEFAULT '',
+                notified_at VARCHAR(32) DEFAULT NULL,
+                PRIMARY KEY (id),
+                UNIQUE KEY uq_ws_restock_variant_email (variant_id, email)
             )",
         ];
     }

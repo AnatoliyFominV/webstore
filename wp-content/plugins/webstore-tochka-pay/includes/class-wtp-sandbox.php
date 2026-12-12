@@ -153,6 +153,7 @@ final class WTP_Sandbox
         $fail_url = add_query_arg([
             'payment_failed' => '1',
             'order'          => $order['order_number'],
+            'token'          => $order['access_token'],
         ], home_url('/checkout/'));
 
         if ($action === 'fail') {

@@ -74,7 +74,11 @@ if (function_exists('ws_get_current_cart')) {
                 aria-expanded="false"
                 data-ws-search-toggle
             >
-                <?php esc_html_e('SEARCH', 'webstore-atelier'); ?>
+                <span class="ws-search-trigger__label"><?php esc_html_e('SEARCH', 'webstore-atelier'); ?></span>
+                <svg class="ws-search-trigger__icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+                    <circle cx="7" cy="7" r="5"></circle>
+                    <line x1="10.8" y1="10.8" x2="14.5" y2="14.5"></line>
+                </svg>
             </button>
 
             <button

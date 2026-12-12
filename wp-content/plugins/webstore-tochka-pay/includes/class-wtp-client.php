@@ -86,7 +86,7 @@ final class WTP_Client
 
         $base_url = function_exists('home_url') ? rtrim((string) home_url('/'), '/') : 'http://127.0.0.1:8080';
         $redirect_url = $base_url . '/order-confirmation/?order=' . rawurlencode($order_number) . '&token=' . rawurlencode($access_token);
-        $fail_url     = $base_url . '/checkout/?payment_failed=1&order=' . rawurlencode($order_number);
+        $fail_url     = $base_url . '/checkout/?payment_failed=1&order=' . rawurlencode($order_number) . '&token=' . rawurlencode($access_token);
 
         $discount_kopecks = max(0, (int) ($order['discount_kopecks'] ?? 0));
         $shipping_kopecks = max(0, (int) ($order['shipping_kopecks'] ?? 0));
@@ -337,5 +337,165 @@ final class WTP_Client
         }
 
         return WTP_JWT::generate_rsa_keypair();
+    }
+
+    /**
+     * Check payment status via Tochka Bank UAPI (GET /payments/{operationId}).
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function get_payment_status(string $operation_id)
+    {
+        $cfg = self::get_config();
+        if ($cfg['mode'] === 'sandbox') {
+            $order = class_exists('WS_Orders') ? WS_Orders::get_order_by_operation_id($operation_id) : null;
+            $status = ($order && $order['status'] === 'paid') ? 'APPROVED' : 'CREATED';
+            return ['operationId' => $operation_id, 'status' => $status];
+        }
+
+        if ($cfg['jwt_token'] === '') {
+            return new WP_Error('tochka_config_error', 'TOCHKA_JWT_TOKEN is not configured.', ['status' => 500]);
+        }
+
+        $url = $cfg['api_base_url'] . '/payments/' . rawurlencode($operation_id);
+        $response = wp_remote_get($url, [
+            'timeout' => 15,
+            'headers' => [
+                'Authorization' => 'Bearer ' . $cfg['jwt_token'],
+                'Accept'        => 'application/json',
+            ],
+        ]);
+
+        if (is_wp_error($response)) {
+            return $response;
+        }
+
+        $body = json_decode((string) wp_remote_retrieve_body($response), true);
+        return is_array($body) ? ($body['Data'] ?? $body) : [];
+    }
+
+    /**
+     * Refund a paid order via Tochka Bank (POST /payments/{operationId}/refund) or local sandbox.
+     *
+     * @param array<string, mixed> $order
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function refund_payment(array $order)
+    {
+        $cfg          = self::get_config();
+        $operation_id = (string) ($order['tochka_operation_id'] ?? '');
+        $amount_kop   = (int) ($order['total_kopecks'] ?? 0);
+        $amount_rub   = self::kopecks_to_rubles($amount_kop);
+
+        if ($operation_id === '') {
+            return new WP_Error('missing_operation_id', 'Order has no Tochka operationId to refund.', ['status' => 400]);
+        }
+
+        if ($cfg['mode'] === 'sandbox') {
+            $refund_data = [
+                'operationId' => $operation_id,
+                'status'      => 'REFUNDED',
+                'amount'      => $amount_rub,
+                'mode'        => 'sandbox',
+            ];
+
+            if (class_exists('WS_Orders')) {
+                WS_Orders::record_payment_event([
+                    'order_id'           => (int) ($order['id'] ?? 0),
+                    'provider'           => 'tochka',
+                    'provider_event_key' => $operation_id . ':REFUNDED',
+                    'operation_id'       => $operation_id,
+                    'event_type'         => 'api_refund',
+                    'status'             => 'REFUNDED',
+                    'payment_type'       => (string) ($order['payment_mode'] ?? 'card'),
+                    'amount_kopecks'     => $amount_kop,
+                    'payload_json'       => $refund_data,
+                ]);
+            }
+
+            return $refund_data;
+        }
+
+        if ($cfg['jwt_token'] === '') {
+            return new WP_Error('tochka_config_error', 'TOCHKA_JWT_TOKEN is not configured.', ['status' => 500]);
+        }
+
+        $url = $cfg['api_base_url'] . '/payments/' . rawurlencode($operation_id) . '/refund';
+        $response = wp_remote_post($url, [
+            'timeout' => 15,
+            'headers' => [
+                'Authorization' => 'Bearer ' . $cfg['jwt_token'],
+                'Content-Type'  => 'application/json',
+                'Accept'        => 'application/json',
+            ],
+            'body'    => wp_json_encode(['Data' => ['amount' => $amount_rub]]),
+        ]);
+
+        if (is_wp_error($response)) {
+            return new WP_Error('tochka_refund_failed', 'Tochka refund request failed: ' . $response->get_error_message(), ['status' => 502]);
+        }
+
+        $http_code = (int) wp_remote_retrieve_response_code($response);
+        $body      = json_decode((string) wp_remote_retrieve_body($response), true);
+        if ($http_code < 200 || $http_code >= 300) {
+            return new WP_Error('tochka_refund_declined', 'Tochka Bank declined refund (HTTP ' . $http_code . ').', ['status' => 502]);
+        }
+
+        if (class_exists('WS_Orders')) {
+            WS_Orders::record_payment_event([
+                'order_id'           => (int) ($order['id'] ?? 0),
+                'provider'           => 'tochka',
+                'provider_event_key' => $operation_id . ':REFUNDED',
+                'operation_id'       => $operation_id,
+                'event_type'         => 'api_refund',
+                'status'             => 'REFUNDED',
+                'payment_type'       => (string) ($order['payment_mode'] ?? 'card'),
+                'amount_kopecks'     => $amount_kop,
+                'payload_json'       => is_array($body) ? $body : [],
+            ]);
+        }
+
+        return is_array($body) ? ($body['Data'] ?? $body) : ['status' => 'REFUNDED'];
+    }
+
+    /**
+     * Fallback reconciliation for orders stuck in awaiting_payment > 2 minutes.
+     */
+    public static function reconcile_pending_orders(): int
+    {
+        if (!class_exists('WS_Orders') || !class_exists('WS_Schema')) {
+            return 0;
+        }
+        $cfg = self::get_config();
+        if ($cfg['mode'] === 'sandbox') {
+            return 0;
+        }
+
+        global $wpdb;
+        $table  = WS_Schema::table('orders');
+        $cutoff = gmdate('Y-m-d H:i:s', time() - 120);
+        $rows   = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT id, tochka_operation_id FROM {$table} WHERE status = 'awaiting_payment' AND tochka_operation_id IS NOT NULL AND created_at < %s LIMIT 25",
+                $cutoff
+            ),
+            ARRAY_A
+        );
+
+        $reconciled = 0;
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                $op_id = (string) ($row['tochka_operation_id'] ?? '');
+                if ($op_id === '') {
+                    continue;
+                }
+                $info = self::get_payment_status($op_id);
+                if (is_array($info) && strtoupper((string) ($info['status'] ?? '')) === 'APPROVED') {
+                    WS_Orders::mark_order_paid((int) $row['id'], isset($info['paymentType']) ? (string) $info['paymentType'] : null);
+                    $reconciled++;
+                }
+            }
+        }
+        return $reconciled;
     }
 }

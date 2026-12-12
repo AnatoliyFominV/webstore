@@ -880,7 +880,8 @@ ul, ol {
   justify-content: center;
 }
 
-.ws-pdp__figure:first-child {
+.ws-pdp__figure:first-child,
+.ws-pdp__figure:nth-child(2):last-child {
   grid-column: 1 / -1;
 }
 
@@ -2053,6 +2054,9 @@ ul, ol {
        Promo Box, Client Service 2-Col Sheet & Interactive Shop-the-Look
    ============================================================================ */
 .ws-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-display);
   font-size: var(--text-2xs);
   letter-spacing: var(--tracking-display);
@@ -2061,6 +2065,10 @@ ul, ol {
   padding: 6px 0;
   white-space: nowrap;
   transition: opacity var(--duration-base) var(--ease-editorial);
+}
+
+.ws-search-trigger__icon {
+  display: none;
 }
 
 .ws-search-trigger:hover {
@@ -2102,6 +2110,11 @@ ul, ol {
 
 .ws-search-drawer__input::placeholder {
   color: #9a9994;
+}
+
+.ws-search-drawer__input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .ws-search-status {
@@ -2427,8 +2440,216 @@ ul, ol {
   color: var(--color-ink-muted);
 }
 
+/* ============================================================================
+   14. Sprint 3 Additions — Warm-Stone About, Recovery Card, Boutique Checkboxes,
+       Restock Alerts & Fabric Zoom Lightbox
+   ============================================================================ */
+.ws-about {
+  background-color: var(--color-bg-stone);
+  margin: 0 var(--page-gutter-desktop) var(--space-12);
+  padding: clamp(32px, 5vw, 68px) 0;
+}
+
+.ws-about__sheet {
+  background-color: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-hairline);
+  padding: clamp(28px, 5vw, 56px);
+}
+
+.ws-recovery-card {
+  background-color: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-strong);
+  padding: clamp(24px, 4vw, 40px);
+  margin-bottom: var(--space-8);
+}
+
+.ws-recovery-card__title {
+  font-family: var(--font-body);
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--color-ink-strong);
+  margin-bottom: var(--space-3);
+}
+
+.ws-recovery-card__desc {
+  font-size: var(--text-sm);
+  color: var(--color-ink-muted);
+  margin-bottom: var(--space-5);
+  max-width: 640px;
+}
+
+.ws-recovery-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ws-recovery-card__feedback {
+  font-size: var(--text-xs);
+  color: var(--color-state-error);
+  margin-top: var(--space-3);
+  min-height: 1.2em;
+}
+
+.ws-boutique-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: var(--space-5);
+}
+
+.ws-check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  background-color: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-hairline);
+  cursor: pointer;
+}
+
+.ws-check-card input[type="checkbox"] {
+  accent-color: var(--color-ink-strong);
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+}
+
+.ws-check-card__body {
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-check-card__title {
+  font-size: var(--text-sm);
+  color: var(--color-ink-strong);
+}
+
+.ws-check-card__desc {
+  font-size: var(--text-xs);
+  color: var(--color-ink-muted);
+}
+
+.ws-pdp__zoom-btn {
+  display: block;
+  width: 100%;
+  cursor: zoom-in;
+}
+
+.ws-lightbox__panel {
+  max-width: 92vw;
+  max-height: 92vh;
+  padding: 20px;
+  background-color: var(--color-bg-stone);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ws-lightbox__close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+.ws-lightbox__img {
+  max-width: 100%;
+  max-height: 82vh;
+  object-fit: contain;
+}
+
+.ws-restock-box {
+  margin-top: var(--space-4);
+  padding: 16px;
+  background-color: var(--color-bg-stone);
+  border: 1px solid var(--color-border-hairline);
+}
+
+.ws-restock-box__label {
+  font-family: var(--font-display);
+  font-size: 10px;
+  letter-spacing: var(--tracking-display);
+  text-transform: uppercase;
+  color: var(--color-ink-strong);
+  margin-bottom: 10px;
+}
+
+.ws-restock-box__row {
+  display: flex;
+  gap: 8px;
+}
+
+.ws-restock-box__input {
+  flex: 1;
+  background-color: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-control);
+  padding: 8px 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.ws-restock-box__feedback {
+  font-size: var(--text-xs);
+  color: var(--color-state-success);
+  margin-top: 8px;
+  min-height: 1.2em;
+}
+
+.ws-restock-box__feedback.is-error {
+  color: var(--color-state-error);
+}
+
 @media (max-width: 900px) {
   .ws-search-drawer {
     top: var(--header-height-mobile);
+  }
+
+  .ws-service__grid,
+  .ws-qv-grid {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .ws-service__sidebar {
+    position: static;
+  }
+
+  .ws-service,
+  .ws-about {
+    margin: 0 var(--page-gutter-mobile) var(--space-8);
+    padding: 28px 0;
+  }
+
+  .ws-search-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .ws-search-trigger__label {
+    display: none;
+  }
+
+  .ws-search-trigger__icon {
+    display: block;
+  }
+
+  .ws-service,
+  .ws-about {
+    padding: 24px 0;
+  }
+
+  .ws-restock-box__row {
+    flex-direction: column;
+  }
+
+  .ws-service__nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+  }
+
+  .ws-search-list {
+    grid-template-columns: 1fr;
   }
 }

@@ -160,15 +160,46 @@
       const prod = await API.getProduct(slug);
       const variants = Array.isArray(prod && prod.variants) ? prod.variants : [];
       const firstAvail = variants.find(function (v) { return Number(v.available_qty || 0) > 0; }) || variants[0] || null;
-      const price = firstAvail ? API.formatRub(firstAvail.price_kopecks) : API.formatRub(prod.min_price_kopecks || 0);
+      let selColor = firstAvail ? String(firstAvail.color_name || '') : '';
+      let selSize = firstAvail ? String(firstAvail.size || '') : '';
 
-      const optionsHtml = variants.map(function (v) {
-        const avail = Number(v.available_qty || 0);
-        const label = [v.color_name, v.size].filter(Boolean).join(' / ') + (avail <= 0 ? ' (Sold Out)' : '');
-        const sel = firstAvail && v.id === firstAvail.id ? ' selected' : '';
-        const dis = avail <= 0 ? ' disabled' : '';
-        return '<option value="' + API.escapeHtml(v.id) + '" data-price="' + API.escapeHtml(v.price_kopecks) + '"' + sel + dis + '>' + API.escapeHtml(label) + '</option>';
-      }).join('');
+      const colorsMap = {};
+      const sizesList = [];
+      variants.forEach(function (v) {
+        if (v.color_name && !colorsMap[v.color_name]) {
+          colorsMap[v.color_name] = v.color_hex || '#D8D2C8';
+        }
+        if (v.size && sizesList.indexOf(String(v.size)) === -1) {
+          sizesList.push(String(v.size));
+        }
+      });
+
+      const colorsHtml = Object.keys(colorsMap).length > 0
+        ? '<div class="ws-pdp__option">' +
+            '<div class="ws-pdp__option-head"><span>Color</span><span class="ws-pdp__option-val" data-ws-qv-color-label>' + API.escapeHtml(selColor) + '</span></div>' +
+            '<div class="ws-color-list">' +
+              Object.keys(colorsMap).map(function (cn) {
+                return '<button type="button" class="ws-color-swatch' + (cn === selColor ? ' is-selected' : '') + '" data-ws-qv-color="' + API.escapeHtml(cn) + '" title="' + API.escapeHtml(cn) + '">' +
+                  '<span class="ws-color-swatch__fill" style="background-color:' + API.escapeHtml(colorsMap[cn]) + ';"></span>' +
+                  '<span class="ws-sr-only">' + API.escapeHtml(cn) + '</span>' +
+                '</button>';
+              }).join('') +
+            '</div>' +
+          '</div>'
+        : '';
+
+      const sizesHtml = sizesList.length > 0
+        ? '<div class="ws-pdp__option">' +
+            '<div class="ws-pdp__option-head"><span>Size</span></div>' +
+            '<div class="ws-size-list">' +
+              sizesList.map(function (sz) {
+                return '<button type="button" class="ws-size-pill' + (sz === selSize ? ' is-selected' : '') + '" data-ws-qv-size="' + API.escapeHtml(sz) + '">' + API.escapeHtml(sz) + '</button>';
+              }).join('') +
+            '</div>' +
+          '</div>'
+        : '';
+
+      const price = firstAvail ? API.formatRub(firstAvail.price_kopecks) : API.formatRub(prod.min_price_kopecks || 0);
 
       qvContent.innerHTML =
         '<div class="ws-qv-grid">' +
@@ -179,29 +210,74 @@
             '<h2 class="ws-pdp__title" id="ws-qv-title">' + API.escapeHtml(prod.title || '') + '</h2>' +
             '<p class="ws-pdp__price" data-ws-qv-price>' + API.escapeHtml(price) + '</p>' +
             (prod.excerpt ? '<p class="ws-qv-excerpt">' + API.escapeHtml(prod.excerpt) + '</p>' : '') +
-            '<label class="ws-qv-label" for="ws-qv-variant">Variant</label>' +
-            '<select id="ws-qv-variant" class="ws-qv-select" data-ws-qv-variant>' + optionsHtml + '</select>' +
-            '<button type="button" class="ws-btn ws-btn--primary ws-btn--full" data-ws-qv-add' + (!firstAvail || Number(firstAvail.available_qty || 0) <= 0 ? ' disabled' : '') + '>Add to Bag</button>' +
+            colorsHtml +
+            sizesHtml +
+            '<button type="button" class="ws-btn ws-btn--primary ws-btn--full" data-ws-qv-add data-ws-variant-id="' + API.escapeHtml(firstAvail ? firstAvail.id : '') + '"' + (!firstAvail || Number(firstAvail.available_qty || 0) <= 0 ? ' disabled' : '') + '>Add to Bag</button>' +
             '<p class="ws-qv-link-wrap"><a class="ws-text-link" href="' + API.escapeHtml(prod.permalink || '#') + '">View Full Details</a></p>' +
           '</div>' +
         '</div>';
 
-      const selEl = qvContent.querySelector('[data-ws-qv-variant]');
       const priceEl = qvContent.querySelector('[data-ws-qv-price]');
+      const qvImgEl = qvContent.querySelector('.ws-qv-media img');
+      const colorLabelEl = qvContent.querySelector('[data-ws-qv-color-label]');
       const addEl = qvContent.querySelector('[data-ws-qv-add]');
+      const qvColorBtns = Array.from(qvContent.querySelectorAll('[data-ws-qv-color]'));
+      const qvSizeBtns = Array.from(qvContent.querySelectorAll('[data-ws-qv-size]'));
 
-      if (selEl && priceEl) {
-        selEl.addEventListener('change', function () {
-          const opt = selEl.options[selEl.selectedIndex];
-          if (opt && opt.getAttribute('data-price')) {
-            priceEl.textContent = API.formatRub(opt.getAttribute('data-price'));
-          }
-        });
+      function findQvVariant(c, s) {
+        return variants.find(function (v) {
+          return (!c || String(v.color_name || '') === c) && (!s || String(v.size || '') === s);
+        }) || null;
       }
 
-      if (addEl && selEl && Cart) {
+      function syncQvState() {
+        const active = findQvVariant(selColor, selSize) || variants[0] || null;
+        const avail = active ? Number(active.available_qty || 0) : 0;
+
+        qvColorBtns.forEach(function (b) {
+          b.classList.toggle('is-selected', b.getAttribute('data-ws-qv-color') === selColor);
+        });
+        qvSizeBtns.forEach(function (b) {
+          const sz = b.getAttribute('data-ws-qv-size');
+          const v = findQvVariant(selColor, sz);
+          const vAvail = v ? Number(v.available_qty || 0) : 0;
+          b.classList.toggle('is-selected', sz === selSize);
+          b.classList.toggle('is-unavailable', !v || vAvail <= 0);
+        });
+        if (colorLabelEl) colorLabelEl.textContent = selColor;
+        if (priceEl && active) priceEl.textContent = API.formatRub(active.price_kopecks);
+        if (qvImgEl && active && active.image) qvImgEl.setAttribute('src', active.image);
+        if (addEl) {
+          addEl.setAttribute('data-ws-variant-id', active ? String(active.id) : '');
+          addEl.disabled = !active || avail <= 0;
+          addEl.textContent = (!active || avail <= 0) ? 'Sold Out' : 'Add to Bag';
+        }
+      }
+
+      qvColorBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          selColor = b.getAttribute('data-ws-qv-color') || '';
+          const match = findQvVariant(selColor, selSize);
+          if (!match || Number(match.available_qty || 0) <= 0) {
+            const fb = variants.find(function (v) { return String(v.color_name || '') === selColor && Number(v.available_qty || 0) > 0; });
+            if (fb && fb.size) selSize = String(fb.size);
+          }
+          syncQvState();
+        });
+      });
+
+      qvSizeBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          selSize = b.getAttribute('data-ws-qv-size') || '';
+          syncQvState();
+        });
+      });
+
+      syncQvState();
+
+      if (addEl && Cart) {
         addEl.addEventListener('click', async function () {
-          const vid = selEl.value;
+          const vid = addEl.getAttribute('data-ws-variant-id');
           if (!vid) return;
           addEl.disabled = true;
           addEl.textContent = 'Adding…';
@@ -252,6 +328,19 @@
       ev.preventDefault();
       ev.stopPropagation();
       openQuickView(qvBtn.getAttribute('data-ws-quick-view'));
+      return;
+    }
+
+    const lbTrigger = ev.target.closest('[data-ws-lightbox-open]');
+    if (lbTrigger) {
+      ev.preventDefault();
+      const img = lbTrigger.querySelector('img');
+      const lbImg = document.querySelector('[data-ws-lightbox-img]');
+      if (img && lbImg) {
+        lbImg.setAttribute('src', img.getAttribute('src') || '');
+        lbImg.setAttribute('alt', img.getAttribute('alt') || '');
+        openModal('ws-lightbox-modal');
+      }
       return;
     }
 

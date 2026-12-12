@@ -33,3 +33,21 @@ add_filter('webstore_initiate_payment', static function ($result, array $order, 
 
     return WTP_Client::create_payment_link($order, $items, $payment_modes);
 }, 10, 4);
+
+/**
+ * Hook into webstore-core admin refund action.
+ */
+add_filter('webstore_refund_payment', static function ($result, array $order) {
+    if ($result !== null) {
+        return $result;
+    }
+
+    return WTP_Client::refund_payment($order);
+}, 10, 2);
+
+/**
+ * Hook into webstore-core periodic maintenance cron to reconcile stuck Tochka payments.
+ */
+add_action('webstore_reconcile_payments', static function (): void {
+    WTP_Client::reconcile_pending_orders();
+});
