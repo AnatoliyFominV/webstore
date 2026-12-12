@@ -49,18 +49,29 @@ jobs:
           python3 -m pip install --upgrade pip playwright
           python3 -m playwright install --with-deps chromium
 
-      - name: Verify PHP + Playwright E2E test suite before packaging
+      - name: Verify PHP, Infra & Playwright HTTPS E2E test suite before packaging
         env:
           WEBSTORE_TOCHKA_MODE: sandbox
-          SITE_URL: http://127.0.0.1:8080
+          SITE_URL: https://127.0.0.1:8443
         run: |
-          chmod +x scripts/setup-local.sh scripts/run-tests.sh
-          ./scripts/setup-local.sh --no-server --port 8080 --reseed
-          php -S 127.0.0.1:8080 -t .local-wp/wordpress scripts/wp-router.php >/tmp/wp-cd-e2e.log 2>&1 &
-          SERVER_PID=$!
-          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
-          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/wp-json/webstore/v1/health | grep -q '"status":"ok"'
-          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url http://127.0.0.1:8080
+          chmod +x scripts/setup-local.sh scripts/deploy-local-https.sh scripts/run-tests.sh scripts/vps-bootstrap.sh
+          trap "./scripts/deploy-local-https.sh --mode native --stop || true" EXIT
+          ./scripts/deploy-local-https.sh --mode native --daemon --port 8443 --reseed
+          health_body="$(curl -kfsS --retry 15 --retry-delay 1 --retry-connrefused https://127.0.0.1:8443/wp-json/webstore/v1/health)"
+          grep -q '"status":"ok"' <<<"$health_body"
+          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url https://127.0.0.1:8443 --insecure --screenshots-dir /tmp/cd-e2e-shots
+
+      - name: Upload pre-deploy E2E screenshots and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cd-e2e-screenshots-${{ github.run_id }}
+          path: |
+            /tmp/cd-e2e-shots
+            .local-wp/run/php.log
+            .local-wp/run/proxy.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Assemble WordPress + SQLite drop-in + custom wp-content
         run: |
@@ -131,11 +142,20 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          SITE_URL: ${{ secrets.SITE_URL }}
+          SITE_URL: ${{ secrets.SITE_URL || vars.SITE_URL }}
+          DEPLOY_CURL_INSECURE: ${{ secrets.DEPLOY_CURL_INSECURE || vars.DEPLOY_CURL_INSECURE || 'false' }}
         run: |
+          DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          SITE_URL_CLEAN="${SITE_URL%/}"
+          CURL_TLS_ARGS=()
+          if [ "${DEPLOY_CURL_INSECURE:-false}" = "true" ]; then
+            CURL_TLS_ARGS+=(-k)
+          fi
+
           mkdir -p ~/.ssh dist/extracted
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           tar -xzf dist/webstore-release.tar.gz -C dist/extracted
@@ -143,7 +163,7 @@ jobs:
           # Pre-deploy hot SQLite snapshot backup + code rollback snapshot on VPS
           ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
             set -e
-            mkdir -p '$DEPLOY_PATH/backups/prev-code'
+            mkdir -p '$DEPLOY_PATH/backups/prev-code' '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
             if [ -f '$DEPLOY_PATH/wp-content/database/.ht.sqlite' ]; then
               php -r '\$db = new SQLite3(\"$DEPLOY_PATH/wp-content/database/.ht.sqlite\"); \$db->exec(\"VACUUM INTO \\\"$DEPLOY_PATH/backups/pre-deploy-\" . date(\"Ymd-His\") . \".sqlite\\\"\");'
             fi
@@ -166,10 +186,37 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key -p $DEPLOY_PORT" \
             dist/extracted/webstore/ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
 
-          # Post-deploy health check + automatic rollback on failure
-          if [ -n "$SITE_URL" ]; then
-            if ! curl -fsS --retry 5 --retry-delay 3 "${SITE_URL}/wp-json/webstore/v1/health" | grep -q '"status":"ok"'; then
-              echo "::error::Healthcheck failed after deploy! Rolling back to previous code snapshot on VPS..."
+          # Ensure writable www-data ownership for SQLite DB + uploads and reload PHP-FPM cleanly
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
+            set -e
+            mkdir -p '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+            if id -u www-data >/dev/null 2>&1; then
+              if [ \"\$(id -u)\" -eq 0 ]; then
+                chown -R www-data:www-data '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                chmod -R u+rwX,g+rwX '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                systemctl is-active --quiet php8.3-fpm && systemctl reload php8.3-fpm || true
+              elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                sudo -n chown -R www-data:www-data '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                sudo -n chmod -R u+rwX,g+rwX '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                sudo -n systemctl is-active --quiet php8.3-fpm && sudo -n systemctl reload php8.3-fpm || true
+              fi
+            fi
+          "
+
+          # Post-deploy health + Tochka webhook readiness verification + automatic rollback on failure
+          if [ -n "$SITE_URL_CLEAN" ]; then
+            health_ok=0
+            webhook_ok=0
+            health_body="$(curl "${CURL_TLS_ARGS[@]}" -fsS --retry 5 --retry-delay 3 "${SITE_URL_CLEAN}/wp-json/webstore/v1/health" 2>/dev/null || true)"
+            if grep -q '"status":"ok"' <<<"$health_body"; then
+              health_ok=1
+            fi
+            webhook_body="$(curl "${CURL_TLS_ARGS[@]}" -fsS --retry 5 --retry-delay 3 "${SITE_URL_CLEAN}/wp-json/webstore-tochka/v1/webhook" 2>/dev/null || true)"
+            if grep -q '"status":"ready"' <<<"$webhook_body"; then
+              webhook_ok=1
+            fi
+            if [ "$health_ok" -ne 1 ] || [ "$webhook_ok" -ne 1 ]; then
+              echo "::error::Post-deploy verification failed (health_ok=${health_ok}, webhook_ok=${webhook_ok})! Rolling back to previous code snapshot on VPS..."
               ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
                 if [ -d '$DEPLOY_PATH/backups/prev-code/wp-content' ]; then
                   rsync -a --delete \
@@ -179,8 +226,18 @@ jobs:
                     --exclude='wp-content/uploads/' \
                     --exclude='backups/' \
                     '$DEPLOY_PATH/backups/prev-code/' '$DEPLOY_PATH/'
+                  if id -u www-data >/dev/null 2>&1; then
+                    if [ \"\$(id -u)\" -eq 0 ]; then
+                      chown -R www-data:www-data '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                      systemctl is-active --quiet php8.3-fpm && systemctl reload php8.3-fpm || true
+                    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                      sudo -n chown -R www-data:www-data '$DEPLOY_PATH/wp-content/database' '$DEPLOY_PATH/wp-content/uploads'
+                      sudo -n systemctl is-active --quiet php8.3-fpm && sudo -n systemctl reload php8.3-fpm || true
+                    fi
+                  fi
                 fi
               "
               exit 1
             fi
+            echo "Post-deploy healthcheck (/health + Tochka /webhook) passed for ${SITE_URL_CLEAN}."
           fi

@@ -3,8 +3,8 @@
 End-to-End Playwright Storefront & Tochka Sandbox Payment Test Suite (Sprint 2).
 
 Covers:
-  1. API health & catalog readiness (/wp-json/webstore/v1/health, /products)
-  2. Live Webhook security probe (malformed / alg:none / alg:HS256 rejected with 400/401)
+  1. API health, security headers (HSTS on HTTPS), SQLite .ht.sqlite protection & catalog readiness
+  2. Live Tochka webhook GET/HEAD readiness (200) & POST security probe (malformed / alg:none / alg:HS256 -> 400/401)
   3. Desktop (1440x900) Homepage, footer Client Service link -> /client-service/ & FAQ accordion
   4. Header Live Search drawer (debounced REST query -> matching product links)
   5. Shop archive, filter interaction, and Quick View modal
@@ -13,12 +13,13 @@ Covers:
      exact RUB total parity on Tochka Sandbox -> RS256 Webhook -> Paid Confirmation (breakdown) + Cart Reset
   8. E2E Flow (SBP + Pickup): PDP (<15 000 ₽) -> Cart -> Checkout (select Atelier Pickup) ->
      exact RUB total parity on Tochka Sandbox -> RS256 Webhook -> Paid Confirmation + Cart Reset
-  9. Mobile viewport integrity (390x844) across Home, Shop, PDP, Checkout, Client Service & Lookbook
+  9. Technical SEO (single canonical, OpenGraph, JSON-LD, zero mixed content, /robots.txt, /wp-sitemap.xml)
+ 10. Mobile viewport integrity (390x844) across Home, Shop, PDP, Checkout, Client Service & Lookbook
 
 Usage:
   LD_LIBRARY_PATH="$HOME/.local/sysroot/usr/lib/x86_64-linux-gnu:$HOME/.local/sysroot/lib/x86_64-linux-gnu" \
     "$HOME/.local/share/webstore-playwright/.venv/bin/python" tests/e2e_storefront.py \
-    --url http://127.0.0.1:8081
+    --url https://127.0.0.1:8443 --insecure
 """
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ import base64
 import json
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -39,12 +42,18 @@ from playwright.sync_api import BrowserContext, Page, sync_playwright
 
 
 class E2ERunner:
-    def __init__(self, base_url: str, screenshots_dir: Path | None = None) -> None:
+    def __init__(self, base_url: str, screenshots_dir: Path | None = None, insecure: bool = False) -> None:
         self.base_url = base_url.rstrip("/")
+        self.is_https = self.base_url.lower().startswith("https://")
+        self.insecure = insecure
         self.screenshots_dir = screenshots_dir
         if self.screenshots_dir:
             self.screenshots_dir.mkdir(parents=True, exist_ok=True)
         self.results: list[dict[str, Any]] = []
+
+    def new_context(self, browser, **kwargs: Any) -> BrowserContext:
+        kwargs.setdefault("ignore_https_errors", self.insecure)
+        return browser.new_context(**kwargs)
 
     def run_step(self, name: str, fn) -> Any:
         try:
@@ -78,21 +87,49 @@ class E2ERunner:
         return 0
 
 
-def http_json(url: str, method: str = "GET", data: bytes | None = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
+def http_request(
+    url: str,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    insecure: bool = False,
+) -> tuple[int, dict[str, str], str]:
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    ctx = ssl._create_unverified_context() if insecure else None
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             raw = resp.read().decode("utf-8", errors="replace")
-            try:
-                return resp.status, json.loads(raw)
-            except json.JSONDecodeError:
-                return resp.status, raw
+            return resp.status, resp_headers, raw
     except urllib.error.HTTPError as e:
+        resp_headers = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
         raw = e.read().decode("utf-8", errors="replace")
-        try:
-            return e.code, json.loads(raw)
-        except json.JSONDecodeError:
-            return e.code, raw
+        return e.code, resp_headers, raw
+
+
+def http_json_with_headers(
+    url: str,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    insecure: bool = False,
+) -> tuple[int, dict[str, str], Any]:
+    status, resp_headers, raw = http_request(url, method=method, data=data, headers=headers, insecure=insecure)
+    try:
+        return status, resp_headers, json.loads(raw)
+    except json.JSONDecodeError:
+        return status, resp_headers, raw
+
+
+def http_json(
+    url: str,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    insecure: bool = False,
+) -> tuple[int, Any]:
+    status, _, body = http_json_with_headers(url, method=method, data=data, headers=headers, insecure=insecure)
+    return status, body
 
 
 def parse_rub_kopecks(text: str) -> int | None:
@@ -503,7 +540,8 @@ def run_checkout_journey(
 
         # Verify authoritative backend order state & exact kopeck parity
         ord_status, ord_data = http_json(
-            f"{runner.base_url}/wp-json/webstore/v1/orders/{urllib.parse.quote(order_number)}?token={urllib.parse.quote(access_token)}"
+            f"{runner.base_url}/wp-json/webstore/v1/orders/{urllib.parse.quote(order_number)}?token={urllib.parse.quote(access_token)}",
+            insecure=runner.insecure,
         )
         assert ord_status == 200, f"Order API lookup returned HTTP {ord_status}: {ord_data}"
         assert isinstance(ord_data, dict) and ord_data.get("status") == "paid", (
@@ -539,46 +577,91 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Playwright E2E test suite for Atelier Webstore.")
     parser.add_argument("--url", default=os.environ.get("WEBSTORE_URL", "http://127.0.0.1:8080"), help="Base URL of local store")
     parser.add_argument("--screenshots-dir", default=None, help="Optional directory to save E2E screenshots")
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        default=False,
+        help="Allow self-signed TLS certificates for local/IP-SAN HTTPS targets (strict TLS verification is default)",
+    )
     args = parser.parse_args()
 
     shots_dir = Path(args.screenshots_dir) if args.screenshots_dir else None
-    runner = E2ERunner(args.url, shots_dir)
+    runner = E2ERunner(args.url, shots_dir, insecure=args.insecure)
 
-    print(f"Running Playwright E2E Suite against {runner.base_url}")
+    print(f"Running Playwright E2E Suite against {runner.base_url}" + (" (--insecure TLS)" if runner.insecure else ""))
 
-    # Step 1: Health & Catalog API Readiness
+    # Step 1: Health, Security Headers & Catalog API Readiness
     catalog_holder: dict[str, Any] = {}
 
     def check_apis() -> None:
-        status, health = http_json(f"{runner.base_url}/wp-json/webstore/v1/health")
+        status, headers, health = http_json_with_headers(
+            f"{runner.base_url}/wp-json/webstore/v1/health",
+            insecure=runner.insecure,
+        )
         assert status == 200, f"/health returned HTTP {status}: {health}"
         assert isinstance(health, dict), f"/health did not return JSON object: {health}"
         assert health.get("status") == "ok", f"Unexpected health.status: {health}"
+        assert str(health.get("engine", "")).lower() == "sqlite", f"Expected SQLite engine, got: {health}"
         assert str(health.get("journal_mode", "")).lower() == "wal", f"Expected SQLite WAL mode, got: {health}"
+        assert headers.get("x-content-type-options", "").lower() == "nosniff", (
+            f"Missing/invalid X-Content-Type-Options header: {headers.get('x-content-type-options')!r}"
+        )
+        assert headers.get("x-frame-options", "").upper() == "SAMEORIGIN", (
+            f"Missing/invalid X-Frame-Options header: {headers.get('x-frame-options')!r}"
+        )
+        if runner.is_https:
+            assert health.get("https") is True, f"Expected health.https=true on HTTPS target, got: {health}"
+            hsts = headers.get("strict-transport-security", "")
+            assert hsts and "max-age=" in hsts.lower(), (
+                f"Expected Strict-Transport-Security header on HTTPS target, got: {hsts!r}"
+            )
 
-        p_status, catalog = http_json(f"{runner.base_url}/wp-json/webstore/v1/products?per_page=50")
+        p_status, catalog = http_json(
+            f"{runner.base_url}/wp-json/webstore/v1/products?per_page=50",
+            insecure=runner.insecure,
+        )
         assert p_status == 200, f"/products returned HTTP {p_status}: {catalog}"
         assert isinstance(catalog, dict) and catalog.get("items"), f"Catalog /products empty: {catalog}"
         catalog_holder["catalog"] = catalog
 
-    runner.run_step("API: /health (SQLite WAL) & /products (seeded catalog)", check_apis)
+    runner.run_step("API: /health (SQLite WAL, security headers & HSTS) & /products (seeded catalog)", check_apis)
 
-    # Step 2: Live Webhook Security Probe
+    # Step 2: Live Tochka Webhook Readiness (GET/HEAD 200) & POST Security Probe
     def check_webhook_security() -> None:
         wh_url = f"{runner.base_url}/wp-json/webstore-tochka/v1/webhook"
-        st1, _ = http_json(wh_url, method="POST", data=b"not-a-jwt", headers={"Content-Type": "text/plain"})
+        get_st, get_body = http_json(wh_url, method="GET", insecure=runner.insecure)
+        assert get_st == 200, f"GET webhook readiness returned HTTP {get_st}: {get_body}"
+        assert isinstance(get_body, dict), f"GET webhook readiness did not return JSON object: {get_body}"
+        assert get_body.get("ok") is True, f"Expected webhook readiness ok=true, got: {get_body}"
+        assert get_body.get("status") == "ready", f"Expected webhook readiness status='ready', got: {get_body}"
+        if runner.is_https:
+            assert get_body.get("https") is True, f"Expected webhook readiness https=true over HTTPS, got: {get_body}"
+
+        head_st, _, _ = http_request(wh_url, method="HEAD", insecure=runner.insecure)
+        assert head_st == 200, f"HEAD webhook readiness returned HTTP {head_st} (expected 200)"
+
+        st1, _ = http_json(wh_url, method="POST", data=b"not-a-jwt", headers={"Content-Type": "text/plain"}, insecure=runner.insecure)
         assert st1 in (400, 401), f"Malformed webhook returned HTTP {st1} (expected 400/401)"
 
         h = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=")
         p = base64.urlsafe_b64encode(json.dumps({"webhookType": "acquiringInternetPayment", "status": "APPROVED"}).encode()).rstrip(b"=")
-        st2, _ = http_json(wh_url, method="POST", data=h + b"." + p + b".", headers={"Content-Type": "text/plain"})
+        st2, _ = http_json(wh_url, method="POST", data=h + b"." + p + b".", headers={"Content-Type": "text/plain"}, insecure=runner.insecure)
         assert st2 in (400, 401), f"alg=none webhook returned HTTP {st2} (expected 400/401)"
 
         h2 = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).rstrip(b"=")
-        st3, _ = http_json(wh_url, method="POST", data=h2 + b"." + p + b".fakesig", headers={"Content-Type": "text/plain"})
+        st3, _ = http_json(wh_url, method="POST", data=h2 + b"." + p + b".fakesig", headers={"Content-Type": "text/plain"}, insecure=runner.insecure)
         assert st3 in (400, 401), f"alg=HS256 webhook returned HTTP {st3} (expected 400/401)"
 
-    runner.run_step("Security: Live Tochka webhook rejects malformed, alg=none, and alg=HS256", check_webhook_security)
+    runner.run_step("Security: Tochka webhook GET/HEAD 200 readiness & POST rejects malformed/alg=none/alg=HS256", check_webhook_security)
+
+    # Step 2b: SQLite Database Direct Access Protection
+    def check_sqlite_protection() -> None:
+        db_url = f"{runner.base_url}/wp-content/database/.ht.sqlite"
+        st, _, raw = http_request(db_url, method="GET", insecure=runner.insecure)
+        assert st in (403, 404), f"Direct access to .ht.sqlite returned HTTP {st} (expected 403 or 404)"
+        assert "SQLite format 3" not in raw, "SQLite database header leaked in HTTP response!"
+
+    runner.run_step("Security: Direct GET /wp-content/database/.ht.sqlite blocked (403/404)", check_sqlite_protection)
 
     # Pick one >= 15 000 ₽ product URL and one < 15 000 ₽ product URL from API
     over15k_url: str | None = None
@@ -595,7 +678,7 @@ def main() -> int:
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        desktop_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+        desktop_ctx = runner.new_context(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
 
         # Step 3: Homepage & Footer Client Service Link -> /client-service/
         def check_homepage_and_client_service() -> None:
@@ -772,7 +855,7 @@ def main() -> int:
         runner.run_step("Desktop (1440x900): Shop archive, Quick View modal & category filter", check_shop_filter_and_quickview)
 
         # Step 6: Empty Checkout State & Failed Payment Banner (fresh clean context)
-        empty_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+        empty_ctx = runner.new_context(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
 
         def check_empty_and_failed_checkout() -> None:
             page = empty_ctx.new_page()
@@ -867,7 +950,7 @@ def main() -> int:
         # Step 8: Full E2E SBP + Atelier Pickup (< 15 000 ₽ zero shipping parity)
         sbp_url = under15k_url or over15k_url
         if sbp_url:
-            sbp_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+            sbp_ctx = runner.new_context(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
             try:
                 runner.run_step(
                     "E2E Flow (SBP + Pickup): PDP (<15k) -> Cart -> Pickup 0₽ -> Tochka Parity -> Paid Confirmation",
@@ -886,7 +969,7 @@ def main() -> int:
 
         # Step 8b: Sprint 3 Failed Payment Recovery (Cancel -> Restore Bag w/ Promo -> Retry Payment -> Paid)
         if card_url:
-            rec_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+            rec_ctx = runner.new_context(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
 
             def check_failed_payment_recovery() -> None:
                 page = rec_ctx.new_page()
@@ -1090,26 +1173,70 @@ def main() -> int:
 
         runner.run_step("Desktop (1440x900): PDP 3-plate colorway swap, lightbox prev/next & restock alert", check_pdp_gallery_swatches_and_restock)
 
-        # Step 8d: Sprint 4 SEO JSON-LD, OpenGraph & Footer Newsletter SQLite Persistence
+        # Step 8d: Technical SEO (Canonical, OpenGraph, JSON-LD, Zero Mixed Content, robots.txt, wp-sitemap.xml) & Newsletter
         def check_seo_and_newsletter() -> None:
+            expected_scheme = "https://" if runner.is_https else "http://"
+
+            def inspect_seo(page: Page, label: str) -> dict[str, Any]:
+                seo = page.evaluate(
+                    """() => ({
+                        desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
+                        canonicals: Array.from(document.querySelectorAll('link[rel="canonical"]')).map(el => el.getAttribute('href') || ''),
+                        ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '',
+                        ogUrl: document.querySelector('meta[property="og:url"]')?.getAttribute('content') || '',
+                        ogImg: document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '',
+                        priceAmt: document.querySelector('meta[property="product:price:amount"]')?.getAttribute('content') || '',
+                        jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => s.textContent || ''),
+                        mixedAssets: Array.from(document.querySelectorAll('img[src], script[src], link[rel="stylesheet"][href]'))
+                            .map(el => el.getAttribute('src') || el.getAttribute('href') || '')
+                            .filter(u => /^http:\\/\\//i.test(u.trim()))
+                    })"""
+                )
+                assert seo["desc"], f"[{label}] Missing <meta name='description'>"
+                assert seo["ogTitle"], f"[{label}] Missing og:title"
+                assert seo["ogUrl"], f"[{label}] Missing og:url"
+                assert seo["ogImg"], f"[{label}] Missing og:image"
+                assert len(seo["canonicals"]) == 1, (
+                    f"[{label}] Expected exactly 1 <link rel='canonical'>, found {len(seo['canonicals'])}: {seo['canonicals']}"
+                )
+                canonical = seo["canonicals"][0]
+                assert canonical.lower().startswith(expected_scheme), (
+                    f"[{label}] Canonical {canonical!r} does not match expected scheme {expected_scheme!r}"
+                )
+                parsed_jsonld: list[dict[str, Any]] = []
+                for idx, raw_block in enumerate(seo["jsonLd"]):
+                    try:
+                        parsed_obj = json.loads(raw_block)
+                    except json.JSONDecodeError as exc:
+                        raise AssertionError(f"[{label}] Invalid JSON-LD block #{idx}: {exc}") from exc
+                    if isinstance(parsed_obj, dict):
+                        parsed_jsonld.append(parsed_obj)
+                    if runner.is_https:
+                        assert "http://" not in raw_block.lower(), (
+                            f"[{label}] Mixed-content http:// leak in JSON-LD block #{idx}: {raw_block[:400]!r}"
+                        )
+                if runner.is_https:
+                    assert seo["ogUrl"].lower().startswith("https://") and "http://" not in seo["ogUrl"].lower(), (
+                        f"[{label}] Mixed-content leak in og:url: {seo['ogUrl']!r}"
+                    )
+                    assert seo["ogImg"].lower().startswith("https://") and "http://" not in seo["ogImg"].lower(), (
+                        f"[{label}] Mixed-content leak in og:image: {seo['ogImg']!r}"
+                    )
+                    assert not seo["mixedAssets"], (
+                        f"[{label}] Mixed-content http:// asset URL(s) detected: {seo['mixedAssets']}"
+                    )
+                seo["parsed_jsonld"] = parsed_jsonld
+                return seo
+
             page = desktop_ctx.new_page()
             c_err, p_err, f_req = attach_error_listeners(page)
             try:
                 # 1) Homepage SEO + Footer Newsletter submit
-                page.goto(f"{runner.base_url}/", wait_until="networkidle", timeout=20000)
-                home_seo = page.evaluate(
-                    """() => ({
-                        desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
-                        canon: document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '',
-                        ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '',
-                        jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => s.textContent || '')
-                    })"""
-                )
-                assert home_seo["desc"], "Homepage missing <meta name='description'>"
-                assert home_seo["ogTitle"], "Homepage missing og:title"
-                assert any("WebSite" in j or "Organization" in j for j in home_seo["jsonLd"]), (
-                    f"Homepage missing WebSite/Organization JSON-LD: {home_seo['jsonLd']}"
-                )
+                resp_home = page.goto(f"{runner.base_url}/", wait_until="networkidle", timeout=20000)
+                assert resp_home is not None and resp_home.status == 200, f"Homepage HTTP {resp_home.status if resp_home else None}"
+                home_seo = inspect_seo(page, "SEO Home")
+                home_types = {node.get("@type") for node in home_seo["parsed_jsonld"]}
+                assert "WebSite" in home_types, f"Homepage missing WebSite JSON-LD: {home_types}"
 
                 # Submit footer mailing list form -> persists via POST /wp-json/webstore/v1/newsletter
                 nl_input = find_first_visible(page, ["footer input[type='email']", "[data-ws-newsletter-email]", ".ws-newsletter input[type='email']"], timeout_ms=2500)
@@ -1119,34 +1246,75 @@ def main() -> int:
                 nl_submit.click()
                 page.wait_for_timeout(800)
 
-                # 2) PDP SEO: Product + Offer + BreadcrumbList JSON-LD + OpenGraph product:price
-                if card_url:
-                    page.goto(card_url, wait_until="networkidle", timeout=20000)
-                    pdp_seo = page.evaluate(
-                        """() => ({
-                            desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
-                            ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '',
-                            ogImg: document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '',
-                            priceAmt: document.querySelector('meta[property="product:price:amount"]')?.getAttribute('content') || '',
-                            jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => s.textContent || '')
-                        })"""
+                # 2) Shop Archive SEO
+                resp_shop = page.goto(f"{runner.base_url}/shop/", wait_until="networkidle", timeout=20000)
+                assert resp_shop is not None and resp_shop.status == 200, f"/shop/ HTTP {resp_shop.status if resp_shop else None}"
+                shop_seo = inspect_seo(page, "SEO Shop")
+                shop_types = {node.get("@type") for node in shop_seo["parsed_jsonld"]}
+                assert "WebSite" in shop_types, f"/shop/ missing WebSite JSON-LD: {shop_types}"
+
+                # 3) Piece PDP SEO: Product + RUB Offer + BreadcrumbList + WebSite JSON-LD + OpenGraph product:price
+                assert card_url, "No Piece PDP URL available for SEO verification"
+                resp_pdp = page.goto(card_url, wait_until="networkidle", timeout=20000)
+                assert resp_pdp is not None and resp_pdp.status == 200, f"PDP HTTP {resp_pdp.status if resp_pdp else None}"
+                pdp_seo = inspect_seo(page, "SEO PDP")
+                assert pdp_seo["priceAmt"], "PDP missing product:price:amount"
+                pdp_types = {node.get("@type") for node in pdp_seo["parsed_jsonld"]}
+                assert "WebSite" in pdp_types, f"PDP missing WebSite JSON-LD: {pdp_types}"
+                assert "BreadcrumbList" in pdp_types, f"PDP missing BreadcrumbList JSON-LD: {pdp_types}"
+                product_node = next((n for n in pdp_seo["parsed_jsonld"] if n.get("@type") == "Product"), None)
+                assert product_node is not None, f"PDP missing Product JSON-LD: {pdp_types}"
+                offers = product_node.get("offers")
+                assert isinstance(offers, dict) and offers.get("@type") == "Offer" and offers.get("priceCurrency") == "RUB", (
+                    f"PDP Product JSON-LD missing RUB Offer: {offers!r}"
+                )
+
+                # 4) /robots.txt Sitemap directive
+                rob_st, _, rob_body = http_request(f"{runner.base_url}/robots.txt", insecure=runner.insecure)
+                assert rob_st == 200, f"/robots.txt returned HTTP {rob_st}"
+                sitemap_match = re.search(r"(?im)^Sitemap:\s*(\S+/wp-sitemap\.xml)\s*$", rob_body)
+                assert sitemap_match is not None, f"/robots.txt missing Sitemap: .../wp-sitemap.xml directive:\n{rob_body}"
+                if runner.is_https:
+                    sitemap_ref = sitemap_match.group(1)
+                    assert sitemap_ref.lower().startswith("https://"), (
+                        f"/robots.txt Sitemap URL must use https:// on HTTPS target, got: {sitemap_ref!r}"
                     )
-                    assert pdp_seo["desc"], "PDP missing meta description"
-                    assert pdp_seo["ogTitle"] and pdp_seo["ogImg"], f"PDP missing og:title or og:image: {pdp_seo}"
-                    assert pdp_seo["priceAmt"], "PDP missing product:price:amount"
-                    joined = "\n".join(pdp_seo["jsonLd"])
-                    assert '"Product"' in joined and '"Offer"' in joined and '"RUB"' in joined, f"PDP missing Product/Offer RUB JSON-LD: {joined[:300]}"
-                    assert '"BreadcrumbList"' in joined, "PDP missing BreadcrumbList JSON-LD"
+
+                # 5) /wp-sitemap.xml XML validity & HTTPS URLs
+                sm_st, _, sm_body = http_request(f"{runner.base_url}/wp-sitemap.xml", insecure=runner.insecure)
+                assert sm_st == 200, f"/wp-sitemap.xml returned HTTP {sm_st}"
+                try:
+                    sm_root = ET.fromstring(sm_body)
+                except ET.ParseError as exc:
+                    raise AssertionError(f"/wp-sitemap.xml is not valid XML: {exc}\nSnippet: {sm_body[:300]!r}") from exc
+                root_tag = sm_root.tag.rsplit("}", 1)[-1].lower()
+                assert root_tag in ("sitemapindex", "urlset"), (
+                    f"/wp-sitemap.xml root element must be <sitemapindex> or <urlset>, got <{root_tag}>"
+                )
+                locs = [
+                    (el.text or "").strip()
+                    for el in sm_root.iter()
+                    if el.tag.rsplit("}", 1)[-1].lower() == "loc" and (el.text or "").strip()
+                ]
+                assert locs, "/wp-sitemap.xml contains zero <loc> entries"
+                if runner.is_https:
+                    non_https_locs = [u for u in locs if not u.lower().startswith("https://")]
+                    assert not non_https_locs, (
+                        f"/wp-sitemap.xml contains non-https:// <loc> URLs: {non_https_locs[:5]}"
+                    )
 
                 assert_clean_page(page, c_err, p_err, f_req, label="SEO & Newsletter")
             finally:
                 page.close()
 
-        runner.run_step("Desktop (1440x900): SEO JSON-LD (Product/Offer/Breadcrumb/WebSite), OpenGraph & Footer Newsletter", check_seo_and_newsletter)
+        runner.run_step(
+            "Technical SEO & Newsletter: Single canonical, OpenGraph, JSON-LD, zero mixed content, /robots.txt & /wp-sitemap.xml",
+            check_seo_and_newsletter,
+        )
 
         # Step 8e: Sprint 4 Bilingual RU / EN Toggle (Desktop + Mobile 390x844 Cyrillic overflow check)
         def check_bilingual_ru_en() -> None:
-            ru_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+            ru_ctx = runner.new_context(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
             page = ru_ctx.new_page()
             c_err, p_err, f_req = attach_error_listeners(page)
             try:
@@ -1190,7 +1358,7 @@ def main() -> int:
         desktop_ctx.close()
 
         # Step 9: Mobile Viewport Integrity (390x844) across ALL 8 storefront routes
-        mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True)
+        mobile_ctx = runner.new_context(browser, viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True)
 
         def check_mobile_views() -> None:
             targets = [
