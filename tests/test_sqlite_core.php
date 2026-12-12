@@ -17,6 +17,15 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
 
+if (!defined('WEBSTORE_STANDALONE_TEST')) {
+    define('WEBSTORE_STANDALONE_TEST', true);
+}
+
+$muPluginPath = dirname(__DIR__) . '/wp-content/mu-plugins/webstore-sqlite-tune.php';
+if (is_file($muPluginPath)) {
+    require_once $muPluginPath;
+}
+
 $runner = new WsTestRunner('SQLite Core Suite');
 $dbPath = ws_create_temp_sqlite_path('ws_sqlite_core_');
 
@@ -545,19 +554,117 @@ $runner->test('Newsletter subscribers (UNIQUE email, locale) & case-insensitive 
 });
 
 // ---------------------------------------------------------------------------
+// 6c. Reverse-Proxy HTTPS Detection & HSTS Security Header Helpers
+// ---------------------------------------------------------------------------
+$runner->test('webstore_detect_https_from_server recognizes direct TLS and reverse-proxy headers', static function (): void {
+    ws_assert_true(function_exists('webstore_detect_https_from_server'), 'webstore_detect_https_from_server must be defined');
+
+    // Direct HTTPS signals
+    ws_assert_true(webstore_detect_https_from_server(['HTTPS' => 'on']), 'HTTPS=on');
+    ws_assert_true(webstore_detect_https_from_server(['HTTPS' => 'ON']), 'HTTPS=ON (case-insensitive)');
+    ws_assert_true(webstore_detect_https_from_server(['HTTPS' => '1']), 'HTTPS=1');
+    ws_assert_true(webstore_detect_https_from_server(['SERVER_PORT' => '443']), 'SERVER_PORT="443"');
+    ws_assert_true(webstore_detect_https_from_server(['SERVER_PORT' => 443]), 'SERVER_PORT=443');
+
+    // Reverse-proxy X-Forwarded-Proto & X-Forwarded-SSL signals
+    ws_assert_true(webstore_detect_https_from_server(['HTTP_X_FORWARDED_PROTO' => 'https']), 'X-Forwarded-Proto=https');
+    ws_assert_true(webstore_detect_https_from_server(['HTTP_X_FORWARDED_PROTO' => 'HTTPS']), 'X-Forwarded-Proto=HTTPS');
+    ws_assert_true(webstore_detect_https_from_server(['HTTP_X_FORWARDED_PROTO' => 'https, http']), 'X-Forwarded-Proto="https, http"');
+    ws_assert_true(webstore_detect_https_from_server(['HTTP_X_FORWARDED_SSL' => 'on']), 'X-Forwarded-SSL=on');
+    ws_assert_true(webstore_detect_https_from_server(['HTTP_X_FORWARDED_SSL' => 'ON']), 'X-Forwarded-SSL=ON');
+
+    // Plain HTTP / negative cases
+    ws_assert_false(webstore_detect_https_from_server([]), 'Empty $_SERVER must be false');
+    ws_assert_false(webstore_detect_https_from_server(['HTTPS' => 'off', 'SERVER_PORT' => '80']), 'HTTPS=off on port 80');
+    ws_assert_false(webstore_detect_https_from_server(['HTTP_X_FORWARDED_PROTO' => 'http']), 'X-Forwarded-Proto=http');
+    ws_assert_false(webstore_detect_https_from_server(['HTTP_X_FORWARDED_PROTO' => 'http, https']), 'Client-facing http before internal https');
+    ws_assert_false(webstore_detect_https_from_server(['HTTP_X_FORWARDED_SSL' => 'off']), 'X-Forwarded-SSL=off');
+    ws_assert_false(webstore_detect_https_from_server(['SERVER_PORT' => '8080']), 'Plain HTTP port 8080');
+});
+
+$runner->test('webstore_apply_forwarded_https normalizes $_SERVER for proxy HTTPS and leaves HTTP untouched', static function (): void {
+    ws_assert_true(function_exists('webstore_apply_forwarded_https'), 'webstore_apply_forwarded_https must be defined');
+
+    $proxyServer = [
+        'HTTP_X_FORWARDED_PROTO' => 'https, http',
+        'SERVER_PORT'            => '8080',
+    ];
+    ws_assert_true(webstore_apply_forwarded_https($proxyServer), 'Forwarded HTTPS must return true');
+    ws_assert_same('on', $proxyServer['HTTPS'] ?? null, 'Forwarded HTTPS must set HTTPS=on');
+    ws_assert_same(443, (int) ($proxyServer['SERVER_PORT'] ?? 0), 'Forwarded HTTPS must set SERVER_PORT=443');
+
+    $plainServer = [
+        'HTTP_X_FORWARDED_PROTO' => 'http',
+        'SERVER_PORT'            => '8080',
+    ];
+    ws_assert_false(webstore_apply_forwarded_https($plainServer), 'Plain HTTP must return false');
+    ws_assert_false(isset($plainServer['HTTPS']), 'Plain HTTP must not set HTTPS');
+    ws_assert_same('8080', $plainServer['SERVER_PORT'], 'Plain HTTP must preserve SERVER_PORT');
+});
+
+$runner->test('webstore_build_security_headers emits HSTS strictly on HTTPS and omits it on HTTP', static function (): void {
+    ws_assert_true(function_exists('webstore_build_security_headers'), 'webstore_build_security_headers must be defined');
+
+    $httpsHeaders = webstore_build_security_headers(true);
+    ws_assert_same('nosniff', $httpsHeaders['X-Content-Type-Options'] ?? null);
+    ws_assert_same('SAMEORIGIN', $httpsHeaders['X-Frame-Options'] ?? null);
+    ws_assert_same('strict-origin-when-cross-origin', $httpsHeaders['Referrer-Policy'] ?? null);
+    ws_assert_same('camera=(), microphone=(), geolocation=()', $httpsHeaders['Permissions-Policy'] ?? null);
+    ws_assert_same(
+        'max-age=31536000; includeSubDomains',
+        $httpsHeaders['Strict-Transport-Security'] ?? null,
+        'HTTPS must emit Strict-Transport-Security'
+    );
+
+    $httpHeaders = webstore_build_security_headers(false);
+    ws_assert_same('nosniff', $httpHeaders['X-Content-Type-Options'] ?? null);
+    ws_assert_same('SAMEORIGIN', $httpHeaders['X-Frame-Options'] ?? null);
+    ws_assert_same('strict-origin-when-cross-origin', $httpHeaders['Referrer-Policy'] ?? null);
+    ws_assert_same('camera=(), microphone=(), geolocation=()', $httpHeaders['Permissions-Policy'] ?? null);
+    ws_assert_false(array_key_exists('Strict-Transport-Security', $httpHeaders), 'Plain HTTP must omit Strict-Transport-Security');
+});
+
+// ---------------------------------------------------------------------------
 // 7. Optional Live Server REST API Integration Checks
 // ---------------------------------------------------------------------------
 $liveUrl = getenv('WEBSTORE_TEST_URL');
 if (is_string($liveUrl) && $liveUrl !== '') {
     $baseUrl = rtrim($liveUrl, '/');
 
-    $runner->test("Live API: GET /wp-json/webstore/v1/health reports SQLite WAL mode", static function () use ($baseUrl): void {
+    $runner->test("Live API: GET /wp-json/webstore/v1/health reports SQLite WAL mode, HTTPS & URLs", static function () use ($baseUrl): void {
         $resp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/health");
         ws_assert_same(200, $resp['status'], 'Health endpoint HTTP status');
         $data = json_decode($resp['body'], true, 512, JSON_THROW_ON_ERROR);
         ws_assert_same('ok', $data['status'] ?? null, 'health.status');
         ws_assert_same('sqlite', strtolower((string) ($data['engine'] ?? '')), 'health.engine');
         ws_assert_same('wal', strtolower((string) ($data['journal_mode'] ?? '')), 'health.journal_mode');
+        ws_assert_true(is_bool($data['https'] ?? null), 'health.https must be boolean');
+        ws_assert_true(is_string($data['site_url'] ?? null) && $data['site_url'] !== '', 'health.site_url must be non-empty string');
+        ws_assert_true(is_string($data['home_url'] ?? null) && $data['home_url'] !== '', 'health.home_url must be non-empty string');
+
+        if (str_starts_with($baseUrl, 'https://')) {
+            ws_assert_same(true, $data['https'], 'health.https must be true on HTTPS');
+            ws_assert_contains(
+                'max-age=31536000',
+                (string) ($resp['headers']['strict-transport-security'] ?? ''),
+                'HTTPS health response must emit HSTS header'
+            );
+        } else {
+            ws_assert_false(
+                isset($resp['headers']['strict-transport-security']),
+                'Plain HTTP health response must omit HSTS header'
+            );
+            // Reverse-proxy X-Forwarded-Proto: https simulation
+            $proxyResp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/health", null, ['X-Forwarded-Proto' => 'https']);
+            ws_assert_same(200, $proxyResp['status'], 'Proxied HTTPS health HTTP status');
+            $proxyData = json_decode($proxyResp['body'], true, 512, JSON_THROW_ON_ERROR);
+            ws_assert_same(true, $proxyData['https'] ?? null, 'health.https must be true behind X-Forwarded-Proto: https');
+            ws_assert_contains(
+                'max-age=31536000',
+                (string) ($proxyResp['headers']['strict-transport-security'] ?? ''),
+                'Proxied HTTPS health response must emit HSTS header'
+            );
+        }
     });
 
     $runner->test("Live API: Catalog -> Cart -> Checkout -> Order lookup flow", static function () use ($baseUrl): void {

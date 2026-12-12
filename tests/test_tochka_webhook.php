@@ -759,6 +759,38 @@ if (class_exists('WTP_JWT') && class_exists('WTP_Webhook') && class_exists('WTP_
             putenv($prevKey === false ? 'TOCHKA_WEBHOOK_PUBLIC_KEY' : "TOCHKA_WEBHOOK_PUBLIC_KEY={$prevKey}");
         }
     });
+
+    $runner->test('Production WTP_Webhook::build_readiness_response returns 200 readiness contract', static function (): void {
+        ws_assert_true(method_exists('WTP_Webhook', 'build_readiness_response'), 'WTP_Webhook::build_readiness_response must exist');
+        ws_assert_true(method_exists('WTP_Webhook', 'handle_readiness_request'), 'WTP_Webhook::handle_readiness_request must exist');
+
+        $httpsReady = WTP_Webhook::build_readiness_response(true);
+        ws_assert_same(200, $httpsReady['http_status'], 'Readiness HTTP status');
+        ws_assert_same(true, $httpsReady['body']['ok'] ?? null, 'readiness ok');
+        ws_assert_same('ready', $httpsReady['body']['status'] ?? null, 'readiness status');
+        ws_assert_same('tochka', $httpsReady['body']['provider'] ?? null, 'readiness provider');
+        ws_assert_same('acquiringInternetPayment', $httpsReady['body']['webhook_type'] ?? null, 'readiness webhook_type');
+        ws_assert_same(true, $httpsReady['body']['https'] ?? null, 'readiness https=true');
+
+        $httpReady = WTP_Webhook::build_readiness_response(false);
+        ws_assert_same(200, $httpReady['http_status']);
+        ws_assert_same(false, $httpReady['body']['https'] ?? null, 'readiness https=false');
+
+        // Auto-detection from reverse-proxy header
+        $prevProto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null;
+        try {
+            $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https, http';
+            $autoReady = WTP_Webhook::build_readiness_response();
+            ws_assert_same(200, $autoReady['http_status']);
+            ws_assert_same(true, $autoReady['body']['https'] ?? null, 'Auto-detected forwarded HTTPS');
+        } finally {
+            if ($prevProto === null) {
+                unset($_SERVER['HTTP_X_FORWARDED_PROTO']);
+            } else {
+                $_SERVER['HTTP_X_FORWARDED_PROTO'] = $prevProto;
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -767,6 +799,20 @@ if (class_exists('WTP_JWT') && class_exists('WTP_Webhook') && class_exists('WTP_
 $liveUrl = getenv('WEBSTORE_TEST_URL');
 if (is_string($liveUrl) && $liveUrl !== '') {
     $webhookUrl = rtrim($liveUrl, '/') . '/wp-json/webstore-tochka/v1/webhook';
+
+    $runner->test('Live Webhook: GET and HEAD readiness probes return 200 OK JSON', static function () use ($webhookUrl): void {
+        $getResp = ws_http_request('GET', $webhookUrl);
+        ws_assert_same(200, $getResp['status'], "GET {$webhookUrl} HTTP status");
+        $data = json_decode($getResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same(true, $data['ok'] ?? null, 'webhook readiness ok');
+        ws_assert_same('ready', $data['status'] ?? null, 'webhook readiness status');
+        ws_assert_same('tochka', $data['provider'] ?? null, 'webhook readiness provider');
+        ws_assert_same('acquiringInternetPayment', $data['webhook_type'] ?? null, 'webhook readiness webhook_type');
+        ws_assert_true(is_bool($data['https'] ?? null), 'webhook readiness https must be bool');
+
+        $headResp = ws_http_request('HEAD', $webhookUrl, null, ['Connection' => 'close']);
+        ws_assert_same(200, $headResp['status'], "HEAD {$webhookUrl} HTTP status");
+    });
 
     $runner->test('Live Webhook: rejects empty, malformed, alg=none, alg=HS256, and rogue RS256', static function () use ($webhookUrl, $rogueKeys, $tochkaKeys, $validCardPayload): void {
         $cases = [
