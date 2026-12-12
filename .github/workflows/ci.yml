@@ -1,0 +1,64 @@
+name: CI — Lint, SQLite & Payment Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  php-lint-and-tests:
+    name: PHP 8.3 Lint, SQLite & Tochka Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3 with SQLite
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, sqlite3, curl, openssl, mbstring, gd, xml, dom, zip
+          coverage: none
+
+      - name: PHP syntax lint across wp-content and tests
+        run: |
+          shopt -s globstar nullglob
+          found=0
+          for f in wp-content/**/*.php tests/**/*.php; do
+            found=1
+            php -l "$f"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No PHP files yet — skipping lint."
+          fi
+
+      - name: Run webstore test suite
+        env:
+          WEBSTORE_TOCHKA_MODE: sandbox
+        run: |
+          chmod +x scripts/run-tests.sh
+          ./scripts/run-tests.sh
+
+  security-and-static-checks:
+    name: Static & Secret Hygiene Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure no SQLite DB or real secrets committed
+        run: |
+          if find . -maxdepth 4 -name "*.sqlite" -o -name "*.sqlite-wal" | grep -q .; then
+            echo "ERROR: SQLite database files must not be committed!"
+            exit 1
+          fi
+          if grep -rnE "BEGIN (RSA |EC )?PRIVATE KEY" wp-content/ docs/ scripts/ 2>/dev/null; then
+            echo "ERROR: Private key material detected in repository!"
+            exit 1
+          fi
+          echo "Static security hygiene passed."
