@@ -1,0 +1,51 @@
+# Atelier Webstore — RU VPS Port-443-Only Caddyfile Template (ADR-0002)
+# Terminates TLS strictly on port 443 without binding port eighty.
+{
+    auto_https disable_redirects
+    admin off
+}
+
+(webstore_common) {
+    root * __DEPLOY_PATH__
+
+    @forbidden {
+        path /wp-content/database /wp-content/database/* *.sqlite *.sqlite* /.ht* */.ht* /wp-config.php /wp-config.php* /backups /backups/* /.env /.env.* /.git /.git/*
+    }
+    respond @forbidden 403
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    encode gzip
+
+    php_fastcgi unix//run/php/php8.3-fpm.sock {
+        env HTTPS on
+        env HTTP_X_FORWARDED_PROTO https
+        env HTTP_X_FORWARDED_HOST {host}
+    }
+
+    file_server
+}
+
+https://__SITE_DOMAIN__:443 {
+    # __PRIMARY_TLS_BEGIN__
+    tls {
+        issuer acme {
+            disable_http_challenge
+        }
+    }
+    # __PRIMARY_TLS_END__
+    import webstore_common
+}
+
+# __IP_FALLBACK_BEGIN__
+https://__VPS_IP__:443 {
+    tls /etc/webstore/tls/fullchain.pem /etc/webstore/tls/privkey.pem
+    import webstore_common
+}
+# __IP_FALLBACK_END__
