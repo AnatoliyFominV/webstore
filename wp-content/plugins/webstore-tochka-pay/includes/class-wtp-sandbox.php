@@ -91,6 +91,12 @@ final class WTP_Sandbox
           <span><?php echo esc_html(WS_Catalog::format_price((int) $item['line_total_kopecks'], (string) $order['currency'])); ?></span>
         </div>
       <?php endforeach; ?>
+      <?php if ((int) ($order['discount_kopecks'] ?? 0) > 0) : ?>
+        <div class="row">
+          <span>Discount</span>
+          <span>−<?php echo esc_html(WS_Catalog::format_price((int) $order['discount_kopecks'], (string) $order['currency'])); ?></span>
+        </div>
+      <?php endif; ?>
       <?php if ((int) $order['shipping_kopecks'] > 0) : ?>
         <div class="row">
           <span>Delivery</span>

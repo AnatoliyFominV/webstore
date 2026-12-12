@@ -56,6 +56,19 @@ final class WS_Rest
             ],
         ]);
 
+        register_rest_route(self::NAMESPACE, '/cart/promo', [
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'permission_callback' => '__return_true',
+                'callback'            => [self::class, 'apply_cart_promo'],
+            ],
+            [
+                'methods'             => WP_REST_Server::DELETABLE,
+                'permission_callback' => '__return_true',
+                'callback'            => [self::class, 'delete_cart_promo'],
+            ],
+        ]);
+
         register_rest_route(self::NAMESPACE, '/checkout', [
             'methods'             => WP_REST_Server::CREATABLE,
             'permission_callback' => '__return_true',
@@ -100,14 +113,49 @@ final class WS_Rest
 
     public static function get_cart(WP_REST_Request $request): WP_REST_Response
     {
-        $cart_id = WS_Cart::resolve_cart_id($request, false);
-        $data    = WS_Cart::get_cart_data($cart_id);
+        $cart_id         = WS_Cart::resolve_cart_id($request, false);
+        $shipping_method = (string) ($request->get_param('shipping_method') ?? 'courier');
+        $data            = WS_Cart::get_cart_data($cart_id, $shipping_method);
 
         $response = new WP_REST_Response($data, 200);
         if (!empty($data['cart_token'])) {
             $response->header('X-WS-Cart-Token', (string) $data['cart_token']);
         }
         return $response;
+    }
+
+    public static function apply_cart_promo(WP_REST_Request $request)
+    {
+        $cart_id = WS_Cart::resolve_cart_id($request, false);
+        if ($cart_id === null) {
+            return new WP_Error('empty_cart', 'Your shopping bag is empty.', ['status' => 400]);
+        }
+
+        $params = $request->get_json_params();
+        if (!is_array($params)) {
+            $params = $request->get_params();
+        }
+
+        $code            = (string) ($params['code'] ?? '');
+        $shipping_method = (string) ($params['shipping_method'] ?? ($request->get_param('shipping_method') ?? 'courier'));
+
+        $result = WS_Cart::apply_promo($cart_id, $code, $shipping_method);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return new WP_REST_Response($result, 200);
+    }
+
+    public static function delete_cart_promo(WP_REST_Request $request)
+    {
+        $cart_id         = WS_Cart::resolve_cart_id($request, false);
+        $shipping_method = (string) ($request->get_param('shipping_method') ?? 'courier');
+        if ($cart_id === null) {
+            return new WP_REST_Response(WS_Cart::get_cart_data(null, $shipping_method), 200);
+        }
+
+        return new WP_REST_Response(WS_Cart::remove_promo($cart_id, $shipping_method), 200);
     }
 
     public static function add_cart_item(WP_REST_Request $request)

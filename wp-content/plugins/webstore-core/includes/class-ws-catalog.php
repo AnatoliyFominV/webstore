@@ -297,8 +297,7 @@ final class WS_Catalog
             'post_type'      => 'ws_product',
             'post_status'    => 'publish',
             'posts_per_page' => -1,
-            'orderby'        => 'date',
-            'order'          => 'DESC',
+            'orderby'        => ['menu_order' => 'ASC', 'ID' => 'ASC'],
         ];
         if (!empty($tax_query)) {
             $query_args['tax_query'] = $tax_query;

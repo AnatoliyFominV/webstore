@@ -136,29 +136,48 @@ final class WS_Cart
     }
 
     /**
-     * Build full serialized cart payload.
+     * Build full serialized cart payload with unified shipping & promo totals.
      *
      * @return array<string, mixed>
      */
-    public static function get_cart_data(?string $cart_id): array
+    public static function get_cart_data(?string $cart_id, string $shipping_method = 'courier'): array
     {
+        $shipping_method = sanitize_key($shipping_method);
+        if (!in_array($shipping_method, WS_Orders::VALID_SHIPPING_METHODS, true)) {
+            $shipping_method = 'courier';
+        }
+
+        $threshold = WS_Orders::FREE_SHIPPING_THRESHOLD_KOPECKS;
+
         if ($cart_id === null || !self::cart_exists($cart_id)) {
             return [
-                'cart_id'          => null,
-                'cart_token'       => null,
-                'currency'         => 'RUB',
-                'item_count'       => 0,
-                'subtotal_kopecks' => 0,
-                'shipping_kopecks' => 0,
-                'discount_kopecks' => 0,
-                'total_kopecks'    => 0,
-                'items'            => [],
+                'cart_id'                         => null,
+                'cart_token'                      => null,
+                'currency'                        => 'RUB',
+                'item_count'                      => 0,
+                'subtotal_kopecks'                => 0,
+                'shipping_method'                 => $shipping_method,
+                'shipping_kopecks'                => 0,
+                'free_shipping_threshold_kopecks' => $threshold,
+                'free_shipping_remaining_kopecks' => $threshold,
+                'promo_code'                      => null,
+                'promo_label'                     => null,
+                'discount_kopecks'                => 0,
+                'total_kopecks'                   => 0,
+                'items'                           => [],
             ];
         }
 
         global $wpdb;
+        $carts_table    = WS_Schema::table('carts');
         $items_table    = WS_Schema::table('cart_items');
         $variants_table = WS_Schema::table('variants');
+
+        $cart_row = $wpdb->get_row(
+            $wpdb->prepare("SELECT promo_code FROM {$carts_table} WHERE id = %s LIMIT 1", $cart_id),
+            ARRAY_A
+        );
+        $stored_promo = is_array($cart_row) && !empty($cart_row['promo_code']) ? (string) $cart_row['promo_code'] : null;
 
         $rows = $wpdb->get_results(
             $wpdb->prepare(
@@ -216,17 +235,84 @@ final class WS_Cart
             }
         }
 
+        $promo_code       = null;
+        $promo_label      = null;
+        $discount_kopecks = 0;
+        if ($stored_promo !== null && $subtotal_kopecks > 0) {
+            $eval = WS_Orders::evaluate_promo($stored_promo, $subtotal_kopecks);
+            if ($eval['valid']) {
+                $promo_code       = $eval['code'];
+                $promo_label      = $eval['label'];
+                $discount_kopecks = $eval['discount_kopecks'];
+            }
+        }
+
+        $shipping_kopecks = WS_Orders::calculate_shipping_kopecks($shipping_method, $subtotal_kopecks);
+        $total_kopecks    = max(0, $subtotal_kopecks - $discount_kopecks + $shipping_kopecks);
+        $remaining        = max(0, $threshold - $subtotal_kopecks);
+
         return [
-            'cart_id'          => $cart_id,
-            'cart_token'       => self::sign_token($cart_id),
-            'currency'         => 'RUB',
-            'item_count'       => $item_count,
-            'subtotal_kopecks' => $subtotal_kopecks,
-            'shipping_kopecks' => 0,
-            'discount_kopecks' => 0,
-            'total_kopecks'    => $subtotal_kopecks,
-            'items'            => $items,
+            'cart_id'                         => $cart_id,
+            'cart_token'                      => self::sign_token($cart_id),
+            'currency'                        => 'RUB',
+            'item_count'                      => $item_count,
+            'subtotal_kopecks'                => $subtotal_kopecks,
+            'shipping_method'                 => $shipping_method,
+            'shipping_kopecks'                => $shipping_kopecks,
+            'free_shipping_threshold_kopecks' => $threshold,
+            'free_shipping_remaining_kopecks' => $remaining,
+            'promo_code'                      => $promo_code,
+            'promo_label'                     => $promo_label,
+            'discount_kopecks'                => $discount_kopecks,
+            'total_kopecks'                   => $total_kopecks,
+            'items'                           => $items,
         ];
+    }
+
+    /**
+     * Validate and persist a promo code on the active cart.
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function apply_promo(string $cart_id, string $code, string $shipping_method = 'courier')
+    {
+        $cart = self::get_cart_data($cart_id, $shipping_method);
+        if (empty($cart['items'])) {
+            return new WP_Error('empty_cart', 'Add items to your bag before applying a promo code.', ['status' => 400]);
+        }
+
+        $eval = WS_Orders::evaluate_promo($code, (int) $cart['subtotal_kopecks']);
+        if (!$eval['valid']) {
+            return new WP_Error($eval['error_code'], $eval['message'], ['status' => 400]);
+        }
+
+        global $wpdb;
+        $carts_table = WS_Schema::table('carts');
+        $wpdb->update(
+            $carts_table,
+            ['promo_code' => $eval['code'], 'updated_at' => gmdate('Y-m-d H:i:s')],
+            ['id' => $cart_id]
+        );
+
+        return self::get_cart_data($cart_id, $shipping_method);
+    }
+
+    /**
+     * Remove any active promo code from the cart.
+     *
+     * @return array<string, mixed>
+     */
+    public static function remove_promo(string $cart_id, string $shipping_method = 'courier'): array
+    {
+        global $wpdb;
+        $carts_table = WS_Schema::table('carts');
+        $wpdb->update(
+            $carts_table,
+            ['promo_code' => null, 'updated_at' => gmdate('Y-m-d H:i:s')],
+            ['id' => $cart_id]
+        );
+
+        return self::get_cart_data($cart_id, $shipping_method);
     }
 
     /**
@@ -357,12 +443,14 @@ final class WS_Cart
     }
 
     /**
-     * Clear all items from cart (called after checkout creates order).
+     * Clear all items and active promo from cart (called after checkout creates order).
      */
     public static function clear_cart(string $cart_id): void
     {
         global $wpdb;
         $items_table = WS_Schema::table('cart_items');
+        $carts_table = WS_Schema::table('carts');
         $wpdb->delete($items_table, ['cart_id' => $cart_id]);
+        $wpdb->update($carts_table, ['promo_code' => null, 'updated_at' => gmdate('Y-m-d H:i:s')], ['id' => $cart_id]);
     }
 }

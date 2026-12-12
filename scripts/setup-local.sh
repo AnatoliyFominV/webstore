@@ -15,11 +15,16 @@ SQLITE_PLUGIN_URL="https://downloads.wordpress.org/plugin/sqlite-database-integr
 PORT="${PORT:-8080}"
 HOST="${HOST:-127.0.0.1}"
 START_SERVER=1
+RESEED_FLAG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-server)
       START_SERVER=0
+      shift
+      ;;
+    --reseed)
+      RESEED_FLAG="--reseed"
       shift
       ;;
     --port)
@@ -173,7 +178,11 @@ fi
 
 # 6. Auto-initialize WordPress, activate plugins/theme, create pages, and seed catalog
 echo "==> Bootstrapping WordPress + SQLite schema + editorial catalog..."
-php "$ROOT_DIR/scripts/bootstrap-wp.php" "$WP_DIR"
+if [[ -n "$RESEED_FLAG" ]]; then
+  php "$ROOT_DIR/scripts/bootstrap-wp.php" "$WP_DIR" --reseed
+else
+  php "$ROOT_DIR/scripts/bootstrap-wp.php" "$WP_DIR"
+fi
 
 if [[ "$START_SERVER" -eq 0 ]]; then
   echo "==> Setup complete (--no-server). Run ./scripts/setup-local.sh to start the server."
