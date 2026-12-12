@@ -43,6 +43,21 @@ function ws_atelier_lang(): string {
 }
 
 /**
+ * Build cookie options for ws_lang persistence.
+ *
+ * @return array{expires: int, path: string, secure: bool, httponly: bool, samesite: string}
+ */
+function ws_atelier_lang_cookie_options(): array {
+    return [
+        'expires' => time() + (30 * DAY_IN_SECONDS),
+        'path' => '/',
+        'secure' => function_exists('is_ssl') && is_ssl(),
+        'httponly' => false,
+        'samesite' => 'Lax',
+    ];
+}
+
+/**
  * Persist explicit ?lang=ru|en query parameter to ws_lang cookie.
  */
 function ws_atelier_persist_lang_cookie(): void {
@@ -53,15 +68,12 @@ function ws_atelier_persist_lang_cookie(): void {
     if ($q !== 'ru' && $q !== 'en') {
         return;
     }
-    setcookie('ws_lang', $q, [
-        'expires' => time() + (30 * DAY_IN_SECONDS),
-        'path' => '/',
-        'httponly' => false,
-        'samesite' => 'Lax',
-    ]);
+    setcookie('ws_lang', $q, ws_atelier_lang_cookie_options());
     $_COOKIE['ws_lang'] = $q;
 }
-add_action('init', 'ws_atelier_persist_lang_cookie', 1);
+if (function_exists('add_action')) {
+    add_action('init', 'ws_atelier_persist_lang_cookie', 1);
+}
 
 /**
  * Update <html lang="..."> when Russian locale is active.
@@ -96,6 +108,16 @@ function ws_t(string $en, string $ru): string {
  */
 function ws_atelier_lang_url(string $target): string {
     $req_uri = isset($_SERVER['REQUEST_URI']) ? (string) wp_unslash($_SERVER['REQUEST_URI']) : '/';
-    $current = home_url($req_uri);
-    return (string) add_query_arg('lang', $target === 'ru' ? 'ru' : 'en', $current);
+    $req_uri = '/' . ltrim($req_uri, '/');
+    $current = (string) home_url($req_uri);
+    $clean = (string) remove_query_arg('lang', $current);
+    $url = (string) add_query_arg('lang', $target === 'ru' ? 'ru' : 'en', $clean);
+
+    if (function_exists('ws_atelier_canonicalize_url')) {
+        return ws_atelier_canonicalize_url($url);
+    }
+    if (function_exists('is_ssl') && is_ssl() && function_exists('set_url_scheme')) {
+        return (string) set_url_scheme($url, 'https');
+    }
+    return $url;
 }
