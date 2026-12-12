@@ -23,6 +23,8 @@ require_once WEBSTORE_ATELIER_DIR . '/inc/seo.php';
  * Theme supports & navigation menus.
  */
 function ws_atelier_setup(): void {
+    remove_action('wp_head', 'rel_canonical');
+
     add_theme_support('title-tag');
     add_theme_support('post-thumbnails');
     add_theme_support('html5', [
@@ -129,14 +131,14 @@ function ws_atelier_enqueue_assets(): void {
     }
 
     wp_localize_script('ws-atelier-api', 'WebstoreConfig', [
-        'restUrl' => esc_url_raw(rest_url('webstore/v1')),
+        'restUrl' => esc_url_raw(ws_atelier_canonicalize_url((string) rest_url('webstore/v1'))),
         'nonce' => wp_create_nonce('wp_rest'),
-        'homeUrl' => esc_url_raw(home_url('/')),
-        'shopUrl' => esc_url_raw(ws_atelier_page_url('shop')),
-        'checkoutUrl' => esc_url_raw(ws_atelier_page_url('checkout')),
-        'orderConfirmationUrl' => esc_url_raw(ws_atelier_page_url('order-confirmation')),
-        'clientServiceUrl' => esc_url_raw(ws_atelier_page_url('client-service')),
-        'trackOrderUrl' => esc_url_raw(ws_atelier_page_url('track-order')),
+        'homeUrl' => esc_url_raw(ws_atelier_canonicalize_url((string) home_url('/'))),
+        'shopUrl' => esc_url_raw(ws_atelier_canonicalize_url(ws_atelier_page_url('shop'))),
+        'checkoutUrl' => esc_url_raw(ws_atelier_canonicalize_url(ws_atelier_page_url('checkout'))),
+        'orderConfirmationUrl' => esc_url_raw(ws_atelier_canonicalize_url(ws_atelier_page_url('order-confirmation'))),
+        'clientServiceUrl' => esc_url_raw(ws_atelier_canonicalize_url(ws_atelier_page_url('client-service'))),
+        'trackOrderUrl' => esc_url_raw(ws_atelier_canonicalize_url(ws_atelier_page_url('track-order'))),
         'lang' => ws_atelier_lang(),
         'freeShippingThresholdKopecks' => 1500000,
         'currency' => 'RUB',
