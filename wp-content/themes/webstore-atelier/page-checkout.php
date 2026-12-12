@@ -16,9 +16,15 @@ get_header();
 
 $payment_failed = isset($_GET['payment_failed']) && (string) wp_unslash($_GET['payment_failed']) === '1';
 $failed_order = isset($_GET['order']) ? sanitize_text_field((string) wp_unslash($_GET['order'])) : '';
+$failed_token = isset($_GET['token']) ? sanitize_text_field((string) wp_unslash($_GET['token'])) : '';
 $shop_url = ws_atelier_page_url('shop');
 ?>
-<section class="ws-checkout" data-ws-checkout>
+<section
+    class="ws-checkout"
+    data-ws-checkout
+    data-ws-failed-order="<?php echo esc_attr($payment_failed ? $failed_order : ''); ?>"
+    data-ws-failed-token="<?php echo esc_attr($payment_failed ? $failed_token : ''); ?>"
+>
     <div class="ws-container ws-container--narrow">
         <header class="ws-checkout__header">
             <p class="ws-eyebrow"><?php esc_html_e('Atelier Checkout', 'webstore-atelier'); ?></p>
@@ -26,12 +32,30 @@ $shop_url = ws_atelier_page_url('shop');
         </header>
 
         <?php if ($payment_failed) : ?>
-            <div class="ws-alert ws-alert--error" role="alert">
-                <strong><?php esc_html_e('Payment was not completed.', 'webstore-atelier'); ?></strong>
-                <?php if ($failed_order !== '') : ?>
-                    <?php echo esc_html(sprintf(__('Order %s was cancelled or declined at the payment gateway. You may try again below.', 'webstore-atelier'), $failed_order)); ?>
-                <?php else : ?>
-                    <?php esc_html_e('Please review your details and try another payment method.', 'webstore-atelier'); ?>
+            <div class="ws-recovery-card" data-ws-recovery-card role="alert">
+                <p class="ws-eyebrow"><?php esc_html_e('Payment Not Completed', 'webstore-atelier'); ?></p>
+                <h2 class="ws-recovery-card__title">
+                    <?php
+                    if ($failed_order !== '') {
+                        echo esc_html(sprintf(__('Order %s is still awaiting payment', 'webstore-atelier'), $failed_order));
+                    } else {
+                        esc_html_e('Your payment was cancelled or declined', 'webstore-atelier');
+                    }
+                    ?>
+                </h2>
+                <p class="ws-recovery-card__desc">
+                    <?php esc_html_e('Your pieces are temporarily reserved. You may retry payment immediately via Tochka Bank, or restore your bag to edit items and delivery details.', 'webstore-atelier'); ?>
+                </p>
+                <?php if ($failed_order !== '' && $failed_token !== '') : ?>
+                    <div class="ws-recovery-card__actions">
+                        <button type="button" class="ws-btn ws-btn--primary" data-ws-retry-payment>
+                            <?php esc_html_e('Retry Payment via Tochka Bank', 'webstore-atelier'); ?>
+                        </button>
+                        <button type="button" class="ws-btn ws-btn--outline" data-ws-restore-cart>
+                            <?php esc_html_e('Restore Bag & Edit Details', 'webstore-atelier'); ?>
+                        </button>
+                    </div>
+                    <p class="ws-recovery-card__feedback" data-ws-recovery-feedback role="status" aria-live="polite"></p>
                 <?php endif; ?>
             </div>
         <?php endif; ?>
@@ -119,9 +143,32 @@ $shop_url = ws_atelier_page_url('shop');
                         </div>
                     </div>
 
+                    <div class="ws-boutique-options">
+                        <label class="ws-check-card">
+                            <input type="checkbox" name="gift_wrapping" value="1" data-ws-gift-wrap>
+                            <span class="ws-check-card__body">
+                                <span class="ws-check-card__title"><?php esc_html_e('Complimentary Linen Gift Wrapping', 'webstore-atelier'); ?></span>
+                                <span class="ws-check-card__desc"><?php esc_html_e('Wrapped in unbleached linen ribbon with a blank cotton card', 'webstore-atelier'); ?></span>
+                            </span>
+                        </label>
+
+                        <div class="ws-field ws-gift-note" data-ws-gift-note-wrap hidden>
+                            <label for="ws-gift-note"><?php esc_html_e('Gift Card Message (optional)', 'webstore-atelier'); ?></label>
+                            <input id="ws-gift-note" name="gift_note" type="text" maxlength="180" placeholder="<?php esc_attr_e('A short handwritten note…', 'webstore-atelier'); ?>">
+                        </div>
+
+                        <label class="ws-check-card">
+                            <input type="checkbox" name="quiet_confirmation" value="1" checked>
+                            <span class="ws-check-card__body">
+                                <span class="ws-check-card__title"><?php esc_html_e('Quiet Confirmation — Email / SMS Only', 'webstore-atelier'); ?></span>
+                                <span class="ws-check-card__desc"><?php esc_html_e('No confirmation phone call unless courier assistance is needed', 'webstore-atelier'); ?></span>
+                            </span>
+                        </label>
+                    </div>
+
                     <div class="ws-field">
                         <label for="ws-note"><?php esc_html_e('Order Note (optional)', 'webstore-atelier'); ?></label>
-                        <textarea id="ws-note" name="customer_note" rows="2" placeholder="<?php esc_attr_e('Delivery timing or gift wrapping request', 'webstore-atelier'); ?>"></textarea>
+                        <textarea id="ws-note" name="customer_note" rows="2" placeholder="<?php esc_attr_e('Delivery timing or special instructions', 'webstore-atelier'); ?>"></textarea>
                     </div>
                 </fieldset>
 

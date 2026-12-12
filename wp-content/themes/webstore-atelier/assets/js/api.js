@@ -172,5 +172,31 @@
       const qs = new URLSearchParams({ token: String(token || '') });
       return request('/orders/' + encodeURIComponent(orderNumber) + '?' + qs.toString());
     },
+
+    retryOrderPayment: function (orderNumber, token, paymentMode) {
+      const body = { token: String(token || '') };
+      if (paymentMode) {
+        body.payment_mode = paymentMode;
+        body.payment_modes = [paymentMode];
+      }
+      return request('/orders/' + encodeURIComponent(orderNumber) + '/retry-payment', {
+        method: 'POST',
+        body: body,
+      });
+    },
+
+    restoreOrderCart: function (orderNumber, token) {
+      return request('/orders/' + encodeURIComponent(orderNumber) + '/restore-cart', {
+        method: 'POST',
+        body: { token: String(token || '') },
+      });
+    },
+
+    subscribeRestock: function (variantId, email) {
+      return request('/restock-alerts', {
+        method: 'POST',
+        body: { variant_id: Number(variantId), email: String(email || '').trim() },
+      });
+    },
   };
 })(window);
