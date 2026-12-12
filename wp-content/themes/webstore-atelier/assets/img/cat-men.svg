@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800" width="600" height="800" role="img" aria-label="Men Wool Collection">
+  <rect width="600" height="800" fill="#F1EFEA"/>
+  <rect x="0" y="660" width="600" height="140" fill="#E6E1D7" opacity="0.65"/>
+  <ellipse cx="300" cy="684" rx="110" ry="14" fill="#C7C0B3" opacity="0.45"/>
+  <!-- Structured chore jacket + wide trouser -->
+  <path d="M225,160 L375,160 L432,238 L448,438 L404,442 L390,290 L398,482 L202,482 L210,290 L196,442 L152,438 L168,238 Z" fill="#32302D"/>
+  <path d="M300,160 L300,482" stroke="#4D4944" stroke-width="1.2"/>
+  <rect x="220" y="352" width="54" height="62" fill="#2A2825" stroke="#494540" stroke-width="1"/>
+  <rect x="326" y="352" width="54" height="62" fill="#2A2825" stroke="#494540" stroke-width="1"/>
+  <!-- Wide espresso trousers -->
+  <path d="M214,482 L386,482 L396,670 L314,670 L300,545 L286,670 L204,670 Z" fill="#5D5146"/>
+</svg>

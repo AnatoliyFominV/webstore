@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 920" width="720" height="920" role="img" aria-label="Natural Linen Textile Study">
+  <rect width="720" height="920" fill="#F3EFE7"/>
+  <path d="M0,0 L420,0 L280,920 L0,920 Z" fill="#ECE6DA"/>
+  <!-- Soft draped linen folds -->
+  <path d="M150,120 C240,260 210,580 180,820 L540,820 C510,580 540,260 470,120 Z" fill="#DFD6C5"/>
+  <path d="M260,120 C310,320 295,600 280,820" stroke="#C8BCA7" stroke-width="2" fill="none"/>
+  <path d="M375,120 C410,340 400,610 390,820" stroke="#C8BCA7" stroke-width="2" fill="none"/>
+  <path d="M445,120 C465,360 468,620 462,820" stroke="#C8BCA7" stroke-width="1.5" fill="none"/>
+</svg>

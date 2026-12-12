@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 760" width="600" height="760" role="img" aria-label="Brushed Merino Wool Study">
+  <rect width="600" height="760" fill="#EFECE6"/>
+  <rect x="70" y="70" width="460" height="620" fill="#3E3B37"/>
+  <path d="M300,70 L300,690" stroke="#534F4A" stroke-width="1.5"/>
+  <circle cx="272" cy="240" r="8" fill="#23211E"/>
+  <circle cx="272" cy="340" r="8" fill="#23211E"/>
+  <circle cx="272" cy="440" r="8" fill="#23211E"/>
+  <rect x="132" y="470" width="110" height="130" fill="#35322F" stroke="#534F4A" stroke-width="1"/>
+</svg>
