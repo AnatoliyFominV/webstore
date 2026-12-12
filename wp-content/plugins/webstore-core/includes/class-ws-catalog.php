@@ -195,6 +195,17 @@ final class WS_Catalog
             array_unshift($gallery, $image);
         }
 
+        // Per-colorway studio plate map (color_name => url)
+        $color_images_meta = get_post_meta($post_id, '_ws_color_images', true);
+        $color_images = [];
+        if (is_array($color_images_meta)) {
+            foreach ($color_images_meta as $cname => $curl) {
+                if (is_string($cname) && is_string($curl) && $curl !== '') {
+                    $color_images[$cname] = $curl;
+                }
+            }
+        }
+
         $categories = self::get_terms_simple($post_id, 'ws_category');
         $seasons    = self::get_terms_simple($post_id, 'ws_season');
         $materials  = self::get_terms_simple($post_id, 'ws_material');
@@ -207,14 +218,18 @@ final class WS_Catalog
         $colors_map = [];
         $sizes_list = [];
 
-        foreach ($variants as $v) {
+        foreach ($variants as $idx => $v) {
+            $color_img = $color_images[$v['color_name']] ?? ($image ?: '');
+            $variants[$idx]['image'] = $color_img;
+
             if ($v['available_qty'] > 0 && $v['is_active']) {
                 $in_stock = true;
             }
             if ($v['color_name'] !== '' && !isset($colors_map[$v['color_name']])) {
                 $colors_map[$v['color_name']] = [
-                    'name' => $v['color_name'],
-                    'hex'  => $v['color_hex'] ?: '#D9D2C5',
+                    'name'  => $v['color_name'],
+                    'hex'   => $v['color_hex'] ?: '#D9D2C5',
+                    'image' => $color_img,
                 ];
             }
             if ($v['size'] !== '' && !in_array($v['size'], $sizes_list, true)) {
@@ -478,6 +493,60 @@ final class WS_Catalog
         $fields['created_at']   = gmdate('Y-m-d H:i:s');
         $wpdb->insert($table, $fields);
         return (int) $wpdb->insert_id;
+    }
+
+    /**
+     * Subscribe an email address for a back-in-stock alert on a specific variant (idempotent).
+     *
+     * @return array<string, mixed>|WP_Error
+     */
+    public static function subscribe_restock_alert(int $variant_id, string $email)
+    {
+        $clean_email = sanitize_email(strtolower(trim($email)));
+        if ($variant_id <= 0 || !is_email($clean_email)) {
+            return new WP_Error('invalid_restock_request', 'Please enter a valid email address.', ['status' => 400]);
+        }
+
+        $variant = self::get_variant_by_id($variant_id);
+        if ($variant === null) {
+            return new WP_Error('variant_not_found', 'Product variant not found.', ['status' => 404]);
+        }
+
+        global $wpdb;
+        $table = WS_Schema::table('restock_alerts');
+
+        $existing = $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT id FROM {$table} WHERE variant_id = %d AND email = %s LIMIT 1",
+                $variant_id,
+                $clean_email
+            )
+        );
+
+        if ($existing) {
+            return [
+                'ok'                 => true,
+                'variant_id'         => $variant_id,
+                'email'              => $clean_email,
+                'already_subscribed' => true,
+                'message'            => 'You are already on the restock notification list for this piece.',
+            ];
+        }
+
+        $wpdb->insert($table, [
+            'variant_id'  => $variant_id,
+            'email'       => $clean_email,
+            'created_at'  => gmdate('Y-m-d H:i:s'),
+            'notified_at' => null,
+        ]);
+
+        return [
+            'ok'                 => true,
+            'variant_id'         => $variant_id,
+            'email'              => $clean_email,
+            'already_subscribed' => false,
+            'message'            => 'We will notify you quietly by email as soon as this size returns.',
+        ];
     }
 
     /**
