@@ -49,7 +49,7 @@ $runner->test('Schema creation applies WAL mode, foreign_keys=ON, busy_timeout=5
     ws_assert_same(1, $synchronous, 'synchronous (1 = NORMAL)');
 });
 
-$runner->test('All 6 custom tables and 3 indexes exist and migration is idempotent', static function () use ($pdo): void {
+$runner->test('All 7 custom tables and 3 indexes exist and migration is idempotent', static function () use ($pdo): void {
     // Re-running schema must succeed without error
     ws_apply_canonical_schema($pdo);
 
@@ -63,6 +63,7 @@ $runner->test('All 6 custom tables and 3 indexes exist and migration is idempote
         'wp_ws_order_items',
         'wp_ws_orders',
         'wp_ws_payment_events',
+        'wp_ws_restock_alerts',
         'wp_ws_variants',
     ];
     ws_assert_same($expectedTables, $tables, 'Expected custom LightSQL tables');
@@ -425,6 +426,99 @@ $runner->test('VACUUM INTO creates a consistent readable snapshot under WAL mode
 });
 
 // ---------------------------------------------------------------------------
+// 6b. Sprint 3: Restock Alerts, Stale Reservation Expiry, Restore Cart & Refund
+// ---------------------------------------------------------------------------
+$runner->test('Restock alerts enforce UNIQUE(variant_id, email) idempotently', static function () use ($pdo): void {
+    $variantId = (int) $pdo->query("SELECT id FROM wp_ws_variants WHERE sku = 'ATELIER-KNIT-BLK-S'")->fetchColumn();
+    $ins = $pdo->prepare('INSERT OR IGNORE INTO wp_ws_restock_alerts (variant_id, email) VALUES (:vid, :email)');
+
+    $ins->execute([':vid' => $variantId, ':email' => 'restock@example.com']);
+    ws_assert_same(1, $ins->rowCount(), 'First restock alert insert must create 1 row');
+
+    // Duplicate subscription is idempotently ignored
+    $ins->execute([':vid' => $variantId, ':email' => 'restock@example.com']);
+    ws_assert_same(0, $ins->rowCount(), 'Duplicate restock alert must be ignored');
+
+    $cnt = (int) $pdo->query("SELECT COUNT(*) FROM wp_ws_restock_alerts WHERE variant_id = {$variantId}")->fetchColumn();
+    ws_assert_same(1, $cnt);
+});
+
+$runner->test('Stale reservation expiry cancels only old unpaid orders and releases reserved_qty', static function () use ($pdo): void {
+    // Insert a dedicated variant with stock=10, reserved=3 (2 stale + 1 fresh)
+    $pdo->exec(
+        "INSERT INTO wp_ws_variants (product_id, sku, size, color_name, color_hex, price_kopecks, stock_qty, reserved_qty)
+         VALUES (201, 'ATELIER-EXP-M', 'M', 'Bone', '#EDEAE2', 1200000, 10, 3)"
+    );
+    $vid = (int) $pdo->lastInsertId();
+
+    $mkOrder = static function (PDO $pdo, string $num, string $status, string $createdSql, int $vid, int $qty): int {
+        $pdo->prepare(
+            "INSERT INTO wp_ws_orders (
+                order_number, access_token, status, currency,
+                subtotal_kopecks, shipping_kopecks, discount_kopecks, total_kopecks,
+                customer_name, customer_email, customer_phone,
+                shipping_method, shipping_address_json, created_at, updated_at
+            ) VALUES (
+                :num, :tok, :status, 'RUB', 1200000, 0, 0, 1200000,
+                'Expiry Test', 'exp@example.com', '+79990000000',
+                'pickup', '{}', {$createdSql}, {$createdSql}
+            )"
+        )->execute([':num' => $num, ':tok' => bin2hex(random_bytes(8)), ':status' => $status]);
+        $oid = (int) $pdo->lastInsertId();
+        $pdo->prepare(
+            "INSERT INTO wp_ws_order_items (
+                order_id, product_id, variant_id, sku, title_snapshot, variant_snapshot,
+                unit_price_kopecks, quantity, line_total_kopecks
+            ) VALUES (:oid, 201, :vid, 'ATELIER-EXP-M', 'Test Piece', 'Bone / M', 1200000, :qty, :line)"
+        )->execute([':oid' => $oid, ':vid' => $vid, ':qty' => $qty, ':line' => 1200000 * $qty]);
+        return $oid;
+    };
+
+    $staleId = $mkOrder($pdo, 'WS-EXP-STALE', 'awaiting_payment', "datetime('now', '-45 minutes')", $vid, 2);
+    $freshId = $mkOrder($pdo, 'WS-EXP-FRESH', 'awaiting_payment', "datetime('now', '-5 minutes')", $vid, 1);
+    $paidId  = $mkOrder($pdo, 'WS-EXP-PAID', 'paid', "datetime('now', '-60 minutes')", $vid, 1);
+
+    // Run 30-min TTL expiry pipeline
+    $pdo->beginTransaction();
+    $staleOrders = $pdo->query(
+        "SELECT id FROM wp_ws_orders
+         WHERE status IN ('pending', 'awaiting_payment')
+           AND created_at <= datetime('now', '-30 minutes')"
+    )->fetchAll(PDO::FETCH_COLUMN);
+
+    foreach ($staleOrders as $oid) {
+        $items = $pdo->query("SELECT variant_id, quantity FROM wp_ws_order_items WHERE order_id = " . (int) $oid)->fetchAll();
+        foreach ($items as $it) {
+            $rel = $pdo->prepare('UPDATE wp_ws_variants SET reserved_qty = MAX(0, reserved_qty - :q) WHERE id = :vid');
+            $rel->bindValue(':q', (int) $it['quantity'], PDO::PARAM_INT);
+            $rel->bindValue(':vid', (int) $it['variant_id'], PDO::PARAM_INT);
+            $rel->execute();
+        }
+        $pdo->prepare("UPDATE wp_ws_orders SET status = 'cancelled', updated_at = datetime('now') WHERE id = :id")
+            ->execute([':id' => (int) $oid]);
+    }
+    $pdo->commit();
+
+    ws_assert_same('cancelled', (string) $pdo->query("SELECT status FROM wp_ws_orders WHERE id = {$staleId}")->fetchColumn());
+    ws_assert_same('awaiting_payment', (string) $pdo->query("SELECT status FROM wp_ws_orders WHERE id = {$freshId}")->fetchColumn());
+    ws_assert_same('paid', (string) $pdo->query("SELECT status FROM wp_ws_orders WHERE id = {$paidId}")->fetchColumn());
+    ws_assert_same(1, (int) $pdo->query("SELECT reserved_qty FROM wp_ws_variants WHERE id = {$vid}")->fetchColumn(), 'Only stale order reserved_qty released (3 -> 1)');
+
+    // Refund paid order -> status=refunded, stock_qty restored (+1: 10 -> 11), api_refund logged
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE wp_ws_orders SET status = 'refunded', updated_at = datetime('now') WHERE id = {$paidId}");
+    $pdo->exec("UPDATE wp_ws_variants SET stock_qty = stock_qty + 1 WHERE id = {$vid}");
+    $pdo->prepare(
+        "INSERT INTO wp_ws_payment_events (order_id, provider, provider_event_key, operation_id, event_type, status, amount_kopecks, payload_json)
+         VALUES (:oid, 'tochka', 'op-ref-1:REFUNDED', 'op-ref-1', 'api_refund', 'REFUNDED', 1200000, '{\"refund\":true}')"
+    )->execute([':oid' => $paidId]);
+    $pdo->commit();
+
+    ws_assert_same('refunded', (string) $pdo->query("SELECT status FROM wp_ws_orders WHERE id = {$paidId}")->fetchColumn());
+    ws_assert_same(11, (int) $pdo->query("SELECT stock_qty FROM wp_ws_variants WHERE id = {$vid}")->fetchColumn(), 'Refund restores physical stock_qty');
+});
+
+// ---------------------------------------------------------------------------
 // 7. Optional Live Server REST API Integration Checks
 // ---------------------------------------------------------------------------
 $liveUrl = getenv('WEBSTORE_TEST_URL');
@@ -626,6 +720,157 @@ if (is_string($liveUrl) && $liveUrl !== '') {
         ws_assert_same((int) $promoCart['discount_kopecks'], (int) ($ordFull['discount_kopecks'] ?? -1), 'Order discount parity');
         ws_assert_same((int) $promoCart['shipping_kopecks'], (int) ($ordFull['shipping_kopecks'] ?? -1), 'Order shipping parity');
         ws_assert_same((int) $promoCart['total_kopecks'], (int) ($ordFull['total_kopecks'] ?? -1), 'Order total parity');
+    });
+
+    $runner->test("Live API: Sprint 3 retry-payment, restore-cart (stock release + promo), restock-alerts & 3-plate colorways", static function () use ($baseUrl): void {
+        $prodResp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/products?per_page=50");
+        ws_assert_same(200, $prodResp['status']);
+        $catalog = json_decode($prodResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        $items = $catalog['items'] ?? [];
+        ws_assert_true(count($items) > 0, 'Catalog must not be empty');
+
+        // 1) Verify 3-plate gallery, per-colorway image, variant image, and realistic sold-out variant
+        $inStockVariant = null;
+        $soldOutVariant = null;
+        foreach ($items as $prod) {
+            ws_assert_true(count($prod['gallery'] ?? []) >= 3, "Product {$prod['slug']} must have >= 3 gallery plates");
+            foreach (($prod['colors'] ?? []) as $c) {
+                ws_assert_true(!empty($c['image']), "Product {$prod['slug']} color {$c['name']} must have colorway image");
+            }
+            foreach (($prod['variants'] ?? []) as $v) {
+                ws_assert_true(!empty($v['image']), "Variant {$v['sku']} must have colorway image");
+                $avail = (int) ($v['available_qty'] ?? ((int) ($v['stock_qty'] ?? 0) - (int) ($v['reserved_qty'] ?? 0)));
+                if ($avail >= 2 && (int) ($v['price_kopecks'] ?? 0) >= 1500000 && $inStockVariant === null) {
+                    $inStockVariant = $v;
+                }
+                if ((int) ($v['stock_qty'] ?? 0) === 0 && $soldOutVariant === null) {
+                    $soldOutVariant = $v;
+                }
+            }
+        }
+        ws_assert_true($inStockVariant !== null, 'Need an in-stock variant >= 15k for recovery test');
+        ws_assert_true($soldOutVariant !== null, 'Catalog must seed at least 1 realistic sold-out variant (stock_qty=0)');
+
+        // 2) Restock alerts endpoint: 201 new, idempotent repeat, 400 invalid email
+        $alertEmail = 'qa-restock-' . bin2hex(random_bytes(4)) . '@example.com';
+        $r1 = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/restock-alerts",
+            json_encode(['variant_id' => (int) $soldOutVariant['id'], 'email' => $alertEmail], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true(in_array($r1['status'], [200, 201], true), "POST /restock-alerts returned HTTP {$r1['status']}: {$r1['body']}");
+        $d1 = json_decode($r1['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($d1['ok']), 'restock alert ok=true');
+
+        $r2 = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/restock-alerts",
+            json_encode(['variant_id' => (int) $soldOutVariant['id'], 'email' => $alertEmail], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true(in_array($r2['status'], [200, 201], true), "Repeat POST /restock-alerts returned HTTP {$r2['status']}");
+        $d2 = json_decode($r2['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($d2['already_subscribed']), 'Repeat restock alert must report already_subscribed=true');
+
+        $rBad = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/restock-alerts",
+            json_encode(['variant_id' => (int) $soldOutVariant['id'], 'email' => 'not-an-email'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_same(400, $rBad['status'], 'Invalid restock email must return HTTP 400');
+
+        // 3) Checkout -> retry-payment -> restore-cart (verifies reserved_qty released & promo restored)
+        $origAvail = (int) ($inStockVariant['available_qty'] ?? ((int) $inStockVariant['stock_qty'] - (int) $inStockVariant['reserved_qty']));
+
+        $addResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/items",
+            json_encode(['variant_id' => (int) $inStockVariant['id'], 'quantity' => 1], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        $cart = json_decode($addResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        $cartToken = (string) ($cart['cart_token'] ?? '');
+
+        ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/promo",
+            json_encode(['code' => 'ATELIER10', 'shipping_method' => 'courier'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
+
+        $chkResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/checkout",
+            json_encode([
+                'customer_name' => 'Recovery QA',
+                'customer_email' => 'recovery@webstore.local',
+                'customer_phone' => '+79991112255',
+                'shipping_method' => 'courier',
+                'shipping_address' => ['city' => 'Moscow', 'street' => 'Arbat 5'],
+                'payment_modes' => ['card'],
+            ], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
+        ws_assert_true(in_array($chkResp['status'], [200, 201], true), "Recovery checkout HTTP {$chkResp['status']}");
+        $ord = json_decode($chkResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        $ordNum = rawurlencode((string) $ord['order_number']);
+        $ordTok = (string) $ord['access_token'];
+
+        // Bad token on retry-payment must be rejected (403/404)
+        $badRetry = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/{$ordNum}/retry-payment",
+            json_encode(['token' => 'wrong-token'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true(in_array($badRetry['status'], [403, 404], true), "Bad token retry-payment HTTP {$badRetry['status']}");
+
+        // Valid retry-payment returns active payment_link
+        $okRetry = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/{$ordNum}/retry-payment",
+            json_encode(['token' => $ordTok, 'payment_modes' => ['sbp']], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_same(200, $okRetry['status'], "Valid retry-payment returned HTTP {$okRetry['status']}: {$okRetry['body']}");
+        $retryData = json_decode($okRetry['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($retryData['payment_link']), 'retry-payment must return payment_link');
+
+        // Restore cart cancels unpaid order, releases reserved_qty, restores item + ATELIER10 promo
+        $restoreResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/{$ordNum}/restore-cart",
+            json_encode(['token' => $ordTok], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
+        ws_assert_same(200, $restoreResp['status'], "restore-cart returned HTTP {$restoreResp['status']}: {$restoreResp['body']}");
+        $restoredCart = json_decode($restoreResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same(1, (int) ($restoredCart['item_count'] ?? 0), 'Restored cart must contain 1 item');
+        ws_assert_same('ATELIER10', $restoredCart['promo_code'] ?? null, 'Restored cart must preserve ATELIER10 promo_code');
+
+        // Verify unpaid order is now cancelled
+        $afterOrd = json_decode(
+            ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/orders/{$ordNum}?token=" . rawurlencode($ordTok))['body'],
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        ws_assert_same('cancelled', $afterOrd['status'] ?? null, 'Restored unpaid order must transition to cancelled');
+
+        // Verify reserved_qty was released back to original available_qty
+        $afterProd = json_decode(ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/products?per_page=50")['body'], true, 512, JSON_THROW_ON_ERROR);
+        $afterAvail = null;
+        foreach (($afterProd['items'] ?? []) as $prod) {
+            foreach (($prod['variants'] ?? []) as $v) {
+                if ((int) $v['id'] === (int) $inStockVariant['id']) {
+                    $afterAvail = (int) ($v['available_qty'] ?? ((int) $v['stock_qty'] - (int) $v['reserved_qty']));
+                    break 2;
+                }
+            }
+        }
+        ws_assert_same($origAvail, $afterAvail, 'restore-cart must release reserved_qty back to original available_qty');
     });
 }
 

@@ -744,6 +744,7 @@ if (class_exists('WTP_JWT') && class_exists('WTP_Webhook') && class_exists('WTP_
         }
         ws_assert_same(9499.99, (float) $payloadC['Data']['amount']);
         ws_assert_same(949999, $sumC, '54-FZ discounted odd-kopeck split sum must match total_kopecks to exact kopeck');
+        ws_assert_contains('token=tok801', (string) ($payloadC['Data']['failRedirectUrl'] ?? ''), 'failRedirectUrl must include access_token for Sprint 3 payment recovery');
     });
 
     $runner->test('Production WTP_Client::get_webhook_public_key_pem fails closed when key unset in production', static function (): void {

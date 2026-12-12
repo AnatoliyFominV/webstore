@@ -821,9 +821,199 @@ def main() -> int:
             finally:
                 sbp_ctx.close()
 
+        # Step 8b: Sprint 3 Failed Payment Recovery (Cancel -> Restore Bag w/ Promo -> Retry Payment -> Paid)
+        if card_url:
+            rec_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+
+            def check_failed_payment_recovery() -> None:
+                page = rec_ctx.new_page()
+                c_err, p_err, f_req = attach_error_listeners(page)
+                try:
+                    # Add item to bag & proceed to checkout
+                    resp = page.goto(card_url, wait_until="domcontentloaded", timeout=20000)
+                    assert resp is not None and resp.status == 200
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                    add_btn = find_first_visible(page, ["[data-add-to-cart]", "[data-ws-add-to-cart]", "button.ws-add-to-cart", "button:has-text('Add to Bag')"], timeout_ms=4000)
+                    assert add_btn is not None
+                    add_btn.click()
+                    page.wait_for_timeout(800)
+
+                    checkout_cta = find_first_visible(page, ["#ws-cart-drawer [data-ws-cart-checkout]", "#ws-cart-drawer a[href*='/checkout']"], timeout_ms=3000)
+                    if checkout_cta is not None:
+                        checkout_cta.click()
+                        page.wait_for_load_state("networkidle", timeout=8000)
+                    else:
+                        page.goto(f"{runner.base_url}/checkout/", wait_until="networkidle", timeout=20000)
+
+                    # Apply ATELIER10 promo & submit checkout
+                    promo_in = find_first_visible(page, ["[data-ws-promo-input]", "#ws-promo-code"], timeout_ms=2000)
+                    if promo_in is not None:
+                        promo_in.fill("ATELIER10")
+                        apply_btn = find_first_visible(page, ["[data-ws-promo-apply]", "button:has-text('Apply')"], timeout_ms=2000)
+                        if apply_btn is not None:
+                            apply_btn.click()
+                            page.wait_for_timeout(600)
+
+                    fill_first_matching(page, ["input[name='customer_name']", "#ws-customer-name"], "Recovery Shopper")
+                    fill_first_matching(page, ["input[name='customer_email']", "#ws-customer-email"], "recovery@example.com")
+                    fill_first_matching(page, ["input[name='customer_phone']", "#ws-customer-phone"], "+79991234500")
+                    fill_first_matching(page, ["input[name='city']", "#ws-city"], "Moscow")
+                    fill_first_matching(page, ["input[name='street']", "#ws-street"], "Petrovka 18")
+
+                    submit_btn = find_first_visible(page, ["[data-ws-checkout-submit]", "button[type='submit']"], timeout_ms=3000)
+                    assert submit_btn is not None
+                    submit_btn.click()
+                    page.wait_for_url("**/sandbox-pay/**", timeout=20000)
+                    page.wait_for_load_state("domcontentloaded", timeout=15000)
+
+                    # Click Simulate Payment Failure / Cancel -> must redirect with ?payment_failed=1&order=...&token=...
+                    fail_btn = find_first_visible(page, ["[data-testid='tochka-pay-fail']", "button[value='fail']", "button:has-text('Failure')"], timeout_ms=4000)
+                    assert fail_btn is not None, "Tochka sandbox fail button not found"
+                    fail_btn.click()
+                    page.wait_for_url("**/checkout/**", timeout=20000)
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                    page.wait_for_timeout(500)
+                    assert "payment_failed=1" in page.url and "token=" in page.url, f"Fail redirect missing payment_failed/token: {page.url}"
+                    runner.save_shot(page, "s3_recovery_card_1440x900.png")
+
+                    # Verify Retry & Restore buttons exist, then click Restore Bag & Edit Details
+                    retry_btn = find_first_visible(page, ["[data-ws-retry-payment]", "button:has-text('Retry Payment')"], timeout_ms=3000)
+                    restore_btn = find_first_visible(page, ["[data-ws-restore-cart]", "button:has-text('Restore Bag')"], timeout_ms=3000)
+                    assert retry_btn is not None, "Recovery card missing Retry Payment button"
+                    assert restore_btn is not None, "Recovery card missing Restore Bag button"
+
+                    restore_btn.click()
+                    page.wait_for_timeout(1200)
+
+                    # Bag & ATELIER10 promo must be restored into live checkout form!
+                    restored_cart = page.evaluate(
+                        """async () => {
+                            const r = await fetch('/wp-json/webstore/v1/cart', { credentials: 'same-origin' });
+                            return await r.json();
+                        }"""
+                    )
+                    assert int(restored_cart.get("item_count", 0)) >= 1, f"Bag was not restored: {restored_cart!r}"
+                    assert restored_cart.get("promo_code") == "ATELIER10", f"Promo ATELIER10 not restored: {restored_cart!r}"
+
+                    # Re-submit -> Fail again -> click RETRY PAYMENT VIA TOCHKA BANK -> Pay Card -> Paid!
+                    fill_first_matching(page, ["input[name='customer_name']", "#ws-customer-name"], "Recovery Shopper")
+                    fill_first_matching(page, ["input[name='customer_email']", "#ws-customer-email"], "recovery@example.com")
+                    fill_first_matching(page, ["input[name='customer_phone']", "#ws-customer-phone"], "+79991234500")
+                    fill_first_matching(page, ["input[name='city']", "#ws-city"], "Moscow")
+                    fill_first_matching(page, ["input[name='street']", "#ws-street"], "Petrovka 18")
+                    find_first_visible(page, ["[data-ws-checkout-submit]", "button[type='submit']"], timeout_ms=3000).click()
+                    page.wait_for_url("**/sandbox-pay/**", timeout=20000)
+                    find_first_visible(page, ["[data-testid='tochka-pay-fail']", "button[value='fail']"], timeout_ms=4000).click()
+                    page.wait_for_url("**/checkout/**", timeout=20000)
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                    page.wait_for_timeout(400)
+
+                    retry_btn2 = find_first_visible(page, ["[data-ws-retry-payment]", "button:has-text('Retry Payment')"], timeout_ms=3000)
+                    assert retry_btn2 is not None
+                    retry_btn2.click()
+                    page.wait_for_url("**/sandbox-pay/**", timeout=20000)
+                    find_first_visible(page, ["[data-testid='tochka-pay-card']", "button[value='approve_card']"], timeout_ms=4000).click()
+                    page.wait_for_url("**/order-confirmation/**", timeout=20000)
+                    page.wait_for_load_state("networkidle", timeout=10000)
+                    page.wait_for_timeout(500)
+
+                    assert any(w in page.inner_text("body").lower() for w in ("paid", "оплачен", "confirmed")), "Retried order not marked paid"
+                    assert_clean_page(page, c_err, p_err, f_req, label="Failed Payment Recovery")
+                finally:
+                    page.close()
+
+            try:
+                runner.run_step("E2E Flow (Sprint 3 Recovery): Tochka Fail -> Restore Bag w/ Promo -> Retry Payment -> Paid", check_failed_payment_recovery)
+            finally:
+                rec_ctx.close()
+
+        # Step 8c: Sprint 3 PDP 3-Plate Gallery, Color Swatch Image Swap, Lightbox & Sold-Out Restock Alert
+        def check_pdp_gallery_swatches_and_restock() -> None:
+            # Find a product with >=2 colors and a real sold-out variant (stock_qty == 0)
+            target_url = card_url
+            sold_out_color: str | None = None
+            sold_out_size: str | None = None
+            for item in catalog_holder.get("catalog", {}).get("items", []):
+                has_multi_color = len(item.get("colors") or []) >= 2
+                so_var = next((v for v in (item.get("variants") or []) if int(v.get("stock_qty", 0)) == 0), None)
+                if has_multi_color and so_var is not None:
+                    target_url = item.get("permalink") or f"{runner.base_url}/product/{item['slug']}/"
+                    sold_out_color = str(so_var.get("color_name") or "")
+                    sold_out_size = str(so_var.get("size") or "")
+                    break
+            assert target_url, "No product URL for PDP swatch/restock check"
+
+            page = desktop_ctx.new_page()
+            c_err, p_err, f_req = attach_error_listeners(page)
+            try:
+                resp = page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
+                assert resp is not None and resp.status == 200
+                page.wait_for_load_state("networkidle", timeout=8000)
+                page.wait_for_timeout(400)
+
+                # Verify >= 3 gallery images
+                gallery_imgs = page.locator(".ws-pdp__gallery img, [data-ws-pdp-gallery] img")
+                assert gallery_imgs.count() >= 3, f"Expected >= 3 PDP gallery plates, found {gallery_imgs.count()}"
+
+                # Live color swatch image swap
+                swatches = page.locator("[data-ws-color-btn], .ws-swatch-btn")
+                assert swatches.count() >= 2, f"Expected >= 2 color swatches on {target_url}, found {swatches.count()}"
+                primary_img = page.locator("[data-ws-pdp-primary-img]").first
+                src_before = primary_img.get_attribute("src") or ""
+                swatches.nth(1).click()
+                page.wait_for_timeout(350)
+                src_after = primary_img.get_attribute("src") or ""
+                assert src_after != "" and src_after != src_before, (
+                    f"Clicking 2nd color swatch did not swap PDP studio image (before={src_before!r}, after={src_after!r})"
+                )
+                runner.save_shot(page, "s3_pdp_swatch_swap_1440x900.png")
+
+                # Click-to-open Fabric Zoom Lightbox
+                lightbox_btn = page.locator("[data-ws-lightbox-open]").first
+                lightbox_btn.click()
+                page.wait_for_timeout(300)
+                lightbox = find_first_visible(page, ["#ws-lightbox-modal:not([hidden])", ".ws-lightbox.is-open"], timeout_ms=2000)
+                assert lightbox is not None, "Clicking PDP gallery image did not open Fabric Zoom Lightbox"
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(250)
+
+                # Sold-out size -> Notify When Restocked form
+                if sold_out_color:
+                    color_btn = page.locator(f"[data-ws-color-btn='{sold_out_color}']").first
+                    if color_btn.count() > 0:
+                        color_btn.click()
+                        page.wait_for_timeout(250)
+                if sold_out_size:
+                    sold_out_btn = page.locator(f"[data-ws-size-btn='{sold_out_size}']").first
+                else:
+                    sold_out_btn = page.locator("[data-ws-size-btn].is-unavailable, [data-ws-size-btn].is-sold-out").first
+                assert sold_out_btn.count() > 0 and sold_out_btn.is_visible(), f"No sold-out size button found on {target_url}"
+                btn_cls = sold_out_btn.get_attribute("class") or ""
+                assert "is-unavailable" in btn_cls or "is-sold-out" in btn_cls, (
+                    f"Sold-out size {sold_out_color}/{sold_out_size} missing unavailable class: {btn_cls!r}"
+                )
+                sold_out_btn.click()
+                page.wait_for_timeout(300)
+                restock_email = find_first_visible(page, ["[data-ws-restock-email]", "#ws-restock-email"], timeout_ms=2500)
+                assert restock_email is not None, "Selecting sold-out size did not reveal Restock Alert email input"
+                restock_email.fill("e2e-restock@example.com")
+                restock_submit = find_first_visible(page, ["[data-ws-restock-submit]"], timeout_ms=2500)
+                assert restock_submit is not None, "Restock Alert submit button not found"
+                restock_submit.click()
+                page.wait_for_timeout(800)
+                feedback_text = page.locator("[data-ws-restock-feedback]").inner_text().strip()
+                assert feedback_text != "", "Restock alert form did not display confirmation feedback"
+                runner.save_shot(page, "s3_pdp_restock_alert_1440x900.png")
+
+                assert_clean_page(page, c_err, p_err, f_req, label="PDP Swatches/Lightbox/Restock")
+            finally:
+                page.close()
+
+        runner.run_step("Desktop (1440x900): PDP 3-plate gallery, live color-swatch swap, lightbox & restock alert", check_pdp_gallery_swatches_and_restock)
+
         desktop_ctx.close()
 
-        # Step 9: Mobile Viewport Integrity (390x844) across all storefront pages
+        # Step 9: Mobile Viewport Integrity (390x844) across ALL 7 storefront routes
         mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True)
 
         def check_mobile_views() -> None:
@@ -832,6 +1022,7 @@ def main() -> int:
                 ("mobile_shop", f"{runner.base_url}/shop/"),
                 ("mobile_checkout", f"{runner.base_url}/checkout/"),
                 ("mobile_client_service", f"{runner.base_url}/client-service/"),
+                ("mobile_about", f"{runner.base_url}/about/"),
                 ("mobile_lookbook", f"{runner.base_url}/lookbook/"),
             ]
             if card_url:
@@ -850,7 +1041,7 @@ def main() -> int:
                 finally:
                     page.close()
 
-        runner.run_step("Mobile (390x844): Home, Shop, PDP, Checkout, Client Service & Lookbook zero overflow/errors", check_mobile_views)
+        runner.run_step("Mobile (390x844): All 7 routes (Home, Shop, PDP, Checkout, Client Service, About, Lookbook) zero overflow/errors", check_mobile_views)
         mobile_ctx.close()
         browser.close()
 
