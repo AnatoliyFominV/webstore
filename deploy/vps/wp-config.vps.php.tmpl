@@ -1,0 +1,128 @@
+<?php
+/**
+ * Atelier Webstore — Production VPS wp-config.php (SQLite WAL + Port-443 Proxy)
+ *
+ * Rendered by scripts/vps-bootstrap.sh from deploy/vps/wp-config.vps.php.tmpl.
+ * Preserved across CI/CD rsync deploys; never committed with live secrets.
+ */
+
+// 1. Optional .env loader (process environment variables always take precedence)
+$ws_dotenv = [];
+$ws_dotenv_path = __DIR__ . '/.env';
+if (is_readable($ws_dotenv_path)) {
+    $ws_lines = file($ws_dotenv_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if (is_array($ws_lines)) {
+        foreach ($ws_lines as $ws_line) {
+            $ws_trimmed = trim($ws_line);
+            if ($ws_trimmed === '' || $ws_trimmed[0] === '#' || strpos($ws_trimmed, '=') === false) {
+                continue;
+            }
+            [$ws_k, $ws_v] = explode('=', $ws_trimmed, 2);
+            $ws_k = trim($ws_k);
+            $ws_v = trim($ws_v);
+            if ($ws_k === '') {
+                continue;
+            }
+            if (
+                strlen($ws_v) >= 2
+                && (
+                    ($ws_v[0] === '"' && $ws_v[strlen($ws_v) - 1] === '"')
+                    || ($ws_v[0] === "'" && $ws_v[strlen($ws_v) - 1] === "'")
+                )
+            ) {
+                $ws_v = substr($ws_v, 1, -1);
+            }
+            $ws_dotenv[$ws_k] = $ws_v;
+        }
+    }
+}
+
+$ws_env = static function (string $key, string $default = '') use ($ws_dotenv): string {
+    $v = getenv($key);
+    if ($v !== false && $v !== '') {
+        return (string) $v;
+    }
+    if (array_key_exists($key, $ws_dotenv) && $ws_dotenv[$key] !== '') {
+        return (string) $ws_dotenv[$key];
+    }
+    return $default;
+};
+
+// 2. Early reverse-proxy HTTPS normalization (before wp-settings.php loads)
+$ws_forwarded_proto = '';
+if (!empty($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+    $ws_proto_parts = explode(',', (string) $_SERVER['HTTP_X_FORWARDED_PROTO']);
+    $ws_forwarded_proto = strtolower(trim($ws_proto_parts[0]));
+}
+if (
+    $ws_forwarded_proto === 'https'
+    || (!empty($_SERVER['HTTP_X_FORWARDED_SSL']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_SSL']) === 'on')
+) {
+    $_SERVER['HTTPS'] = 'on';
+    $_SERVER['SERVER_PORT'] = 443;
+}
+if (!empty($_SERVER['HTTP_X_FORWARDED_HOST'])) {
+    $ws_host_parts = explode(',', (string) $_SERVER['HTTP_X_FORWARDED_HOST']);
+    $ws_forwarded_host = trim($ws_host_parts[0]);
+    if ($ws_forwarded_host !== '' && preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $ws_forwarded_host) === 1) {
+        $_SERVER['HTTP_HOST'] = $ws_forwarded_host;
+    }
+}
+
+// 3. SQLite ("LightSQL") database configuration
+define('DB_NAME', 'webstore_sqlite');
+define('DB_USER', 'sqlite');
+define('DB_PASSWORD', '');
+define('DB_HOST', 'localhost');
+define('DB_CHARSET', 'utf8mb4');
+define('DB_COLLATE', '');
+
+define('DB_DIR', __DIR__ . '/wp-content/database/');
+define('DB_FILE', '.ht.sqlite');
+
+$table_prefix = 'wp_';
+
+// 4. Site URL, HTTPS admin hardening, and production runtime flags
+$ws_site_url = rtrim($ws_env('SITE_URL', '__SITE_URL__'), '/');
+define('WP_SITEURL', $ws_site_url);
+define('WP_HOME', $ws_site_url);
+
+if (stripos($ws_site_url, 'https://') === 0) {
+    define('FORCE_SSL_ADMIN', true);
+}
+
+define('WP_DEBUG', filter_var($ws_env('WP_DEBUG', 'false'), FILTER_VALIDATE_BOOLEAN));
+define('WP_DEBUG_LOG', filter_var($ws_env('WP_DEBUG_LOG', 'false'), FILTER_VALIDATE_BOOLEAN));
+define('WP_DEBUG_DISPLAY', false);
+define('AUTOMATIC_UPDATER_DISABLED', true);
+define('WP_AUTO_UPDATE_CORE', false);
+define('DISABLE_WP_CRON', true);
+define('DISALLOW_FILE_EDIT', true);
+
+// 5. Tochka Bank Acquiring v1.0 configuration (defaults to sandbox until live credentials are provided)
+define('WEBSTORE_TOCHKA_MODE', $ws_env('WEBSTORE_TOCHKA_MODE', 'sandbox'));
+define('TOCHKA_API_BASE_URL', $ws_env('TOCHKA_API_BASE_URL', 'https://enter.tochka.com/uapi/acquiring/v1.0'));
+define('TOCHKA_JWT_TOKEN', $ws_env('TOCHKA_JWT_TOKEN', ''));
+define('TOCHKA_CUSTOMER_CODE', $ws_env('TOCHKA_CUSTOMER_CODE', '300000092'));
+define('TOCHKA_MERCHANT_ID', $ws_env('TOCHKA_MERCHANT_ID', ''));
+define('TOCHKA_WEBHOOK_PUBLIC_KEY', $ws_env('TOCHKA_WEBHOOK_PUBLIC_KEY', ''));
+define('TOCHKA_TAX_SYSTEM', $ws_env('TOCHKA_TAX_SYSTEM', 'usn_income'));
+define('TOCHKA_VAT_TYPE', $ws_env('TOCHKA_VAT_TYPE', 'none'));
+define('TOCHKA_SUPPLIER_NAME', $ws_env('TOCHKA_SUPPLIER_NAME', 'Atelier Webstore'));
+define('TOCHKA_SUPPLIER_PHONE', $ws_env('TOCHKA_SUPPLIER_PHONE', '+79990000000'));
+
+// 6. Authentication unique keys and salts (generated per host on initial bootstrap)
+define('AUTH_KEY', '__AUTH_KEY__');
+define('SECURE_AUTH_KEY', '__SECURE_AUTH_KEY__');
+define('LOGGED_IN_KEY', '__LOGGED_IN_KEY__');
+define('NONCE_KEY', '__NONCE_KEY__');
+define('AUTH_SALT', '__AUTH_SALT__');
+define('SECURE_AUTH_SALT', '__SECURE_AUTH_SALT__');
+define('LOGGED_IN_SALT', '__LOGGED_IN_SALT__');
+define('NONCE_SALT', '__NONCE_SALT__');
+
+if (!defined('ABSPATH')) {
+    define('ABSPATH', __DIR__ . '/');
+}
+
+require_once ABSPATH . 'wp-settings.php';
