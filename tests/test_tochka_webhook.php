@@ -27,6 +27,21 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
 
+if (!defined('WEBSTORE_STANDALONE_TEST')) {
+    define('WEBSTORE_STANDALONE_TEST', true);
+}
+
+$pluginTochkaDir = dirname(__DIR__) . '/wp-content/plugins/webstore-tochka-pay/includes';
+if (is_file($pluginTochkaDir . '/class-wtp-jwt.php')) {
+    require_once $pluginTochkaDir . '/class-wtp-jwt.php';
+}
+if (is_file($pluginTochkaDir . '/class-wtp-client.php')) {
+    require_once $pluginTochkaDir . '/class-wtp-client.php';
+}
+if (is_file($pluginTochkaDir . '/class-wtp-webhook.php')) {
+    require_once $pluginTochkaDir . '/class-wtp-webhook.php';
+}
+
 /**
  * Reference Tochka 54-FZ `payments_with_receipt` payload builder following docs/TOCHKA_BANK_PAYMENT.md §3.2.
  *
@@ -588,6 +603,162 @@ $runner->test('AUTHORIZED -> APPROVED two-stage flow and SBP paymentType flow wo
     ws_assert_same('sbp', (string) $pdo->query("SELECT payment_type FROM wp_ws_payment_events WHERE operation_id = 'op-sbp-00044'")->fetchColumn());
     ws_assert_same(6, (int) $pdo->query("SELECT stock_qty FROM wp_ws_variants WHERE id = {$variantId}")->fetchColumn());
 });
+
+// ---------------------------------------------------------------------------
+// 3b. Direct Production Plugin Tests (WTP_JWT, WTP_Client, WTP_Webhook)
+// ---------------------------------------------------------------------------
+if (class_exists('WTP_JWT') && class_exists('WTP_Webhook') && class_exists('WTP_Client')) {
+    $runner->test('Production WTP_JWT & WTP_Webhook enforce RS256, customerCode, amount, and idempotency', static function () use ($tochkaKeys, $rogueKeys, $customerCode): void {
+        $orderStub = [
+            'id' => 77,
+            'order_number' => 'WS-2026-00777',
+            'status' => 'awaiting_payment',
+            'total_kopecks' => 1566000, // 15 660.00 RUB (e.g. 17 400 - 10% ATELIER10, free shipping)
+        ];
+        $recorded = [];
+        $transitions = 0;
+
+        $findOrder = static fn (string $linkId, string $opId): ?array => ($linkId === 'WS-2026-00777' || $opId === 'op-prod-777') ? $orderStub : null;
+        $recordEvent = static function (array $event) use (&$recorded): bool {
+            $k = (string) $event['provider_event_key'];
+            if (isset($recorded[$k])) {
+                return false;
+            }
+            $recorded[$k] = $event;
+            return true;
+        };
+        $transition = static function (int $orderId, string $status, ?string $paymentType) use (&$transitions): bool {
+            $transitions++;
+            return true;
+        };
+
+        $payload = [
+            'webhookType' => 'acquiringInternetPayment',
+            'customerCode' => $customerCode,
+            'operationId' => 'op-prod-777',
+            'paymentLinkId' => 'WS-2026-00777',
+            'status' => 'APPROVED',
+            'paymentType' => 'sbp',
+            'amount' => 15660.00,
+        ];
+
+        // Reject alg=none, alg=HS256, rogue RS256
+        ws_assert_same(401, WTP_Webhook::process_raw_jwt(ws_sign_jwt_none($payload), $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition)['http_status']);
+        ws_assert_same(401, WTP_Webhook::process_raw_jwt(ws_sign_jwt_hs256($payload, $tochkaKeys['public_pem']), $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition)['http_status']);
+        ws_assert_same(401, WTP_Webhook::process_raw_jwt(ws_sign_jwt_rs256($payload, $rogueKeys['private_pem']), $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition)['http_status']);
+
+        // Reject wrong amount (17 400 instead of discounted 15 660)
+        $badAmt = $payload;
+        $badAmt['amount'] = 17400.00;
+        ws_assert_same(422, WTP_Webhook::process_raw_jwt(WTP_JWT::sign_rs256($badAmt, $tochkaKeys['private_pem']), $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition)['http_status']);
+        ws_assert_same(0, $transitions, 'No transition on amount mismatch');
+
+        // Valid RS256 -> 200 & single transition
+        $validJwt = WTP_JWT::sign_rs256($payload, $tochkaKeys['private_pem']);
+        $ok1 = WTP_Webhook::process_raw_jwt($validJwt, $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition);
+        ws_assert_same(200, $ok1['http_status']);
+        ws_assert_false((bool) ($ok1['body']['idempotent'] ?? true));
+        ws_assert_same(1, $transitions);
+
+        // Duplicate replay -> idempotent 200, zero extra transitions
+        $ok2 = WTP_Webhook::process_raw_jwt($validJwt, $tochkaKeys['public_pem'], $customerCode, $findOrder, $recordEvent, $transition);
+        ws_assert_same(200, $ok2['http_status']);
+        ws_assert_true((bool) ($ok2['body']['idempotent'] ?? false));
+        ws_assert_same(1, $transitions, 'Duplicate replay must not double-transition');
+    });
+
+    $runner->test('Production WTP_Client::build_receipt_payload maintains exact 54-FZ item sum parity', static function () use ($customerCode): void {
+        $cfg = [
+            'mode' => 'sandbox',
+            'customer_code' => $customerCode,
+            'vat_type' => 'none',
+            'tax_system' => 'usn_income',
+            'supplier_name' => 'Atelier Webstore',
+            'supplier_phone' => '+79990000000',
+        ];
+        // Case A: Standard order < 15 000 ₽ with 500 ₽ courier shipping
+        $orderA = [
+            'order_number' => 'WS-2026-00801',
+            'access_token' => 'tok801',
+            'subtotal_kopecks' => 890000,
+            'shipping_kopecks' => 50000,
+            'discount_kopecks' => 0,
+            'total_kopecks' => 940000,
+            'shipping_method' => 'courier',
+            'customer_name' => 'Elena Petrova',
+            'customer_email' => 'elena@example.com',
+            'customer_phone' => '+79990001122',
+        ];
+        $itemsA = [[
+            'title_snapshot' => 'Brushed Cashmere Scarf',
+            'variant_snapshot' => 'Stone / One Size',
+            'unit_price_kopecks' => 890000,
+            'quantity' => 1,
+        ]];
+        $payloadA = WTP_Client::build_receipt_payload($orderA, $itemsA, ['card', 'sbp'], $cfg);
+        $sumA = 0.0;
+        foreach ($payloadA['Data']['Items'] as $it) {
+            $sumA += ((float) $it['amount']) * ((int) $it['quantity']);
+        }
+        ws_assert_same(9400.0, (float) $payloadA['Data']['amount']);
+        ws_assert_same((float) $payloadA['Data']['amount'], round($sumA, 2), '54-FZ sum with shipping must match Data.amount');
+
+        // Case B: Order >= 15 000 ₽ with complimentary shipping (0 ₽)
+        $orderB = $orderA;
+        $orderB['order_number'] = 'WS-2026-00802';
+        $orderB['subtotal_kopecks'] = 1740000;
+        $orderB['shipping_kopecks'] = 0;
+        $orderB['total_kopecks'] = 1740000;
+        $itemsB = [[
+            'title_snapshot' => 'Oat Linen Trench Coat',
+            'variant_snapshot' => 'Oat / M',
+            'unit_price_kopecks' => 1740000,
+            'quantity' => 1,
+        ]];
+        $payloadB = WTP_Client::build_receipt_payload($orderB, $itemsB, ['card'], $cfg);
+        $sumB = 0.0;
+        foreach ($payloadB['Data']['Items'] as $it) {
+            $sumB += ((float) $it['amount']) * ((int) $it['quantity']);
+        }
+        ws_assert_same(17400.0, (float) $payloadB['Data']['amount']);
+        ws_assert_same((float) $payloadB['Data']['amount'], round($sumB, 2), '54-FZ sum with free shipping must match Data.amount');
+        ws_assert_same(1, count($payloadB['Data']['Items']), 'Free shipping must not add a 0-ruble delivery row');
+
+        // Case C: Discounted multi-qty order with odd-kopeck remainder (ATELIER10 / WELCOME1500)
+        $orderC = $orderA;
+        $orderC['order_number'] = 'WS-2026-00803';
+        $orderC['subtotal_kopecks'] = 999999;  // 3 * 3333.33 RUB
+        $orderC['discount_kopecks'] = 100000;  // 1000.00 RUB off -> 899999 kopecks (not evenly divisible by 3!)
+        $orderC['shipping_kopecks'] = 50000;   // +500.00 RUB courier
+        $orderC['total_kopecks'] = 949999;     // 9499.99 RUB
+        $itemsC = [[
+            'title_snapshot' => 'Cashmere Crewneck Sweater',
+            'variant_snapshot' => 'Oat / M',
+            'unit_price_kopecks' => 333333,
+            'quantity' => 3,
+        ]];
+        $payloadC = WTP_Client::build_receipt_payload($orderC, $itemsC, ['card', 'sbp'], $cfg);
+        $sumC = 0;
+        foreach ($payloadC['Data']['Items'] as $it) {
+            $sumC += (int) round(((float) $it['amount']) * 100) * ((int) $it['quantity']);
+        }
+        ws_assert_same(9499.99, (float) $payloadC['Data']['amount']);
+        ws_assert_same(949999, $sumC, '54-FZ discounted odd-kopeck split sum must match total_kopecks to exact kopeck');
+    });
+
+    $runner->test('Production WTP_Client::get_webhook_public_key_pem fails closed when key unset in production', static function (): void {
+        $prevMode = getenv('WEBSTORE_TOCHKA_MODE');
+        $prevKey = getenv('TOCHKA_WEBHOOK_PUBLIC_KEY');
+        try {
+            putenv('WEBSTORE_TOCHKA_MODE=production');
+            putenv('TOCHKA_WEBHOOK_PUBLIC_KEY=');
+            ws_assert_same('', WTP_Client::get_webhook_public_key_pem(), 'Production mode without public key must fail closed (empty string)');
+        } finally {
+            putenv($prevMode === false ? 'WEBSTORE_TOCHKA_MODE' : "WEBSTORE_TOCHKA_MODE={$prevMode}");
+            putenv($prevKey === false ? 'TOCHKA_WEBHOOK_PUBLIC_KEY' : "TOCHKA_WEBHOOK_PUBLIC_KEY={$prevKey}");
+        }
+    });
+}
 
 // ---------------------------------------------------------------------------
 // 4. Optional Live Server Webhook Security Checks
