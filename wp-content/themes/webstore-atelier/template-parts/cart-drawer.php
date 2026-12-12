@@ -19,7 +19,7 @@ $shop_url = ws_atelier_page_url('shop');
     <aside class="ws-drawer__panel" role="dialog" aria-modal="true" aria-labelledby="ws-cart-drawer-title">
         <div class="ws-drawer__header">
             <h2 class="ws-drawer__title" id="ws-cart-drawer-title">
-                <?php esc_html_e('Shopping Bag', 'webstore-atelier'); ?>
+                <?php echo esc_html(ws_t('Shopping Bag', 'Корзина')); ?>
                 <span class="ws-drawer__count" data-ws-cart-count-inline>(0)</span>
             </h2>
             <button type="button" class="ws-close-btn" aria-label="<?php esc_attr_e('Close bag', 'webstore-atelier'); ?>" data-ws-cart-close>&times;</button>
@@ -51,7 +51,7 @@ $shop_url = ws_atelier_page_url('shop');
                 <?php esc_html_e('Shipping calculated at checkout. Bank Card & SBP QR via Tochka Bank.', 'webstore-atelier'); ?>
             </p>
             <a class="ws-btn ws-btn--primary ws-btn--full" href="<?php echo esc_url($checkout_url); ?>" data-ws-cart-checkout>
-                <?php esc_html_e('Proceed to Checkout', 'webstore-atelier'); ?>
+                <?php echo esc_html(ws_t('Proceed to Checkout', 'Оформить заказ')); ?>
             </a>
         </div>
     </aside>

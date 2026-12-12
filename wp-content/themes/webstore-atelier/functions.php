@@ -16,6 +16,8 @@ define('WEBSTORE_ATELIER_DIR', get_template_directory());
 define('WEBSTORE_ATELIER_URI', get_template_directory_uri());
 
 require_once WEBSTORE_ATELIER_DIR . '/inc/helpers.php';
+require_once WEBSTORE_ATELIER_DIR . '/inc/i18n.php';
+require_once WEBSTORE_ATELIER_DIR . '/inc/seo.php';
 
 /**
  * Theme supports & navigation menus.
@@ -116,7 +118,7 @@ function ws_atelier_enqueue_assets(): void {
         );
     }
 
-    if (is_page('checkout') || is_page('order-confirmation')) {
+    if (is_page('checkout') || is_page('order-confirmation') || is_page('track-order')) {
         wp_enqueue_script(
             'ws-atelier-checkout',
             WEBSTORE_ATELIER_URI . '/assets/js/checkout.js',
@@ -134,6 +136,8 @@ function ws_atelier_enqueue_assets(): void {
         'checkoutUrl' => esc_url_raw(ws_atelier_page_url('checkout')),
         'orderConfirmationUrl' => esc_url_raw(ws_atelier_page_url('order-confirmation')),
         'clientServiceUrl' => esc_url_raw(ws_atelier_page_url('client-service')),
+        'trackOrderUrl' => esc_url_raw(ws_atelier_page_url('track-order')),
+        'lang' => ws_atelier_lang(),
         'freeShippingThresholdKopecks' => 1500000,
         'currency' => 'RUB',
         'currencySymbol' => '₽',
@@ -200,6 +204,12 @@ function ws_atelier_template_include(string $template): string {
     }
     if (is_page('client-service')) {
         $custom = WEBSTORE_ATELIER_DIR . '/page-client-service.php';
+        if (file_exists($custom)) {
+            return $custom;
+        }
+    }
+    if (is_page('track-order')) {
+        $custom = WEBSTORE_ATELIER_DIR . '/page-track-order.php';
         if (file_exists($custom)) {
             return $custom;
         }

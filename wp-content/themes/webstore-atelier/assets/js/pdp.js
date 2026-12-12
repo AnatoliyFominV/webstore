@@ -24,6 +24,7 @@
   const addBtn = pdpRoot.querySelector('[data-ws-add-to-bag]');
   const feedbackEl = pdpRoot.querySelector('[data-ws-pdp-feedback]');
   const primaryImgEl = pdpRoot.querySelector('[data-ws-pdp-primary-img]');
+  const galleryImgs = Array.from(pdpRoot.querySelectorAll('[data-ws-pdp-gallery-img]'));
   const restockForm = pdpRoot.querySelector('[data-ws-restock-form]');
   const restockEmail = pdpRoot.querySelector('[data-ws-restock-email]');
   const restockSubmit = pdpRoot.querySelector('[data-ws-restock-submit]');
@@ -114,7 +115,14 @@
       addBtn.disabled = !active || avail <= 0;
       addBtn.textContent = (!active || avail <= 0) ? 'Sold Out' : 'Add to Bag';
     }
-    if (primaryImgEl && active && active.image) {
+    if (active && Array.isArray(active.gallery) && active.gallery.length > 0 && galleryImgs.length > 0) {
+      galleryImgs.forEach(function (imgEl, idx) {
+        const nextUrl = active.gallery[idx];
+        if (nextUrl && imgEl.getAttribute('src') !== nextUrl) {
+          imgEl.setAttribute('src', nextUrl);
+        }
+      });
+    } else if (primaryImgEl && active && active.image) {
       if (primaryImgEl.getAttribute('src') !== active.image) {
         primaryImgEl.setAttribute('src', active.image);
       }

@@ -132,8 +132,14 @@ if ($order_number !== '' && $access_token !== '' && function_exists('ws_get_orde
                         </p>
                         <?php if (!empty($addr_parts)) : ?>
                             <p>
-                                <strong><?php esc_html_e('Delivery:', 'webstore-atelier'); ?></strong>
+                                <strong><?php echo esc_html(ws_t('Delivery:', 'Доставка:')); ?></strong>
                                 <?php echo esc_html(implode(', ', $addr_parts)); ?>
+                            </p>
+                        <?php endif; ?>
+                        <?php if (!empty($ssr_order['customer_note'])) : ?>
+                            <p data-ws-order-note>
+                                <strong><?php echo esc_html(ws_t('Preferences / Note:', 'Пожелания к заказу:')); ?></strong>
+                                <?php echo esc_html((string) $ssr_order['customer_note']); ?>
                             </p>
                         <?php endif; ?>
                         <?php if (!$is_paid && !empty($ssr_order['tochka_payment_link'])) : ?>
@@ -152,7 +158,10 @@ if ($order_number !== '' && $access_token !== '' && function_exists('ws_get_orde
 
                 <div class="ws-confirmation__actions">
                     <a class="ws-btn ws-btn--outline" href="<?php echo esc_url($shop_url); ?>">
-                        <?php esc_html_e('Continue Shopping', 'webstore-atelier'); ?>
+                        <?php echo esc_html(ws_t('Continue Shopping', 'Продолжить покупки')); ?>
+                    </a>
+                    <a class="ws-text-link" href="<?php echo esc_url(ws_atelier_page_url('track-order')); ?>">
+                        <?php echo esc_html(ws_t('Track Another Order', 'Отследить другой заказ')); ?>
                     </a>
                 </div>
             </div>

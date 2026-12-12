@@ -377,6 +377,11 @@
           '<div class="ws-summary-totals__total"><dt>Total</dt><dd>' + API.escapeHtml(API.formatRub(totK)) + '</dd></div>' +
         '</dl>';
 
+      const trackUrl = (window.WebstoreConfig && window.WebstoreConfig.trackOrderUrl) || '/track-order/';
+      const noteHtml = order.customer_note
+        ? '<p data-ws-order-note><strong>Preferences / Note:</strong> ' + API.escapeHtml(order.customer_note) + '</p>'
+        : '';
+
       container.innerHTML =
         '<p class="ws-eyebrow">Order Confirmation</p>' +
         '<h1 class="ws-confirmation__title">' + (isPaid ? 'Thank you for your order' : 'Order Received') + '</h1>' +
@@ -390,9 +395,13 @@
         '<div class="ws-confirmation__details">' +
           '<p><strong>Client:</strong> ' + API.escapeHtml(order.customer_name || '') + ' (' + API.escapeHtml(order.customer_email || '') + ')</p>' +
           (addrStr ? '<p><strong>Delivery:</strong> ' + API.escapeHtml(addrStr) + '</p>' : '') +
+          noteHtml +
           retryHtml +
         '</div>' +
-        '<div class="ws-confirmation__actions"><a class="ws-btn ws-btn--outline" href="' + API.escapeHtml(shopUrl) + '">Continue Shopping</a></div>';
+        '<div class="ws-confirmation__actions">' +
+          '<a class="ws-btn ws-btn--outline" href="' + API.escapeHtml(shopUrl) + '">Continue Shopping</a>' +
+          '<a class="ws-text-link" href="' + API.escapeHtml(trackUrl) + '">Track Another Order</a>' +
+        '</div>';
     }
 
     if (orderNumber && token) {
@@ -411,6 +420,83 @@
         }
       };
       poll();
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 3. Track Order Self-Service Lookup Page (/track-order/)
+   * ------------------------------------------------------------------------*/
+  const trackRoot = document.querySelector('[data-ws-track-order]');
+  if (trackRoot) {
+    const trackForm = trackRoot.querySelector('[data-ws-track-form]');
+    const trackError = trackRoot.querySelector('[data-ws-track-error]');
+    const trackResult = trackRoot.querySelector('[data-ws-track-result]');
+    const trackSubmit = trackRoot.querySelector('[data-ws-track-submit]');
+
+    if (trackForm) {
+      trackForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        if (trackError) {
+          trackError.hidden = true;
+          trackError.textContent = '';
+        }
+        if (trackResult) trackResult.hidden = true;
+
+        const fd = new FormData(trackForm);
+        const orderNumber = String(fd.get('order_number') || '').trim();
+        const email = String(fd.get('email') || '').trim();
+        if (!orderNumber || !email) {
+          if (trackError) {
+            trackError.textContent = 'Please enter both your order number and email address.';
+            trackError.hidden = false;
+          }
+          return;
+        }
+
+        if (trackSubmit) trackSubmit.disabled = true;
+        try {
+          const order = await API.lookupOrder(orderNumber, email);
+          if (trackResult && order) {
+            const status = String(order.status || 'pending');
+            const statusLabel = status.replace(/_/g, ' ').toUpperCase();
+            const items = Array.isArray(order.items) ? order.items : [];
+            const itemsHtml = items.map(function (it) {
+              return (
+                '<li class="ws-order-item">' +
+                  '<div><span class="ws-order-item__title">' + API.escapeHtml(it.title_snapshot || it.title || '') + '</span>' +
+                  '<span class="ws-order-item__meta">' + API.escapeHtml(it.variant_snapshot || '') + ' &times; ' + API.escapeHtml(it.quantity || 1) + '</span></div>' +
+                  '<span class="ws-order-item__price">' + API.escapeHtml(API.formatRub(it.line_total_kopecks || 0)) + '</span>' +
+                '</li>'
+              );
+            }).join('');
+
+            const retryLink = order.payment_link || order.tochka_payment_link;
+            const actionsHtml =
+              '<div class="ws-confirmation__actions">' +
+                (order.order_url ? '<a class="ws-btn ws-btn--outline" href="' + API.escapeHtml(order.order_url) + '">View Full Receipt</a>' : '') +
+                (order.retry_available && retryLink ? '<a class="ws-btn ws-btn--primary" href="' + API.escapeHtml(retryLink) + '">Retry Payment via Tochka Bank</a>' : '') +
+              '</div>';
+
+            trackResult.innerHTML =
+              '<div class="ws-confirmation__meta">' +
+                '<div><span class="ws-meta-label">Order Number</span><strong>' + API.escapeHtml(order.order_number) + '</strong></div>' +
+                '<div><span class="ws-meta-label">Status</span><span class="ws-status-badge ws-status-badge--' + API.escapeHtml(status) + '" data-ws-track-status>' + API.escapeHtml(statusLabel) + '</span></div>' +
+                '<div><span class="ws-meta-label">Total</span><strong>' + API.escapeHtml(API.formatRub(order.total_kopecks || 0)) + '</strong></div>' +
+              '</div>' +
+              (itemsHtml ? '<ul class="ws-order-items">' + itemsHtml + '</ul>' : '') +
+              (order.customer_note ? '<p class="ws-track__note"><strong>Preferences / Note:</strong> ' + API.escapeHtml(order.customer_note) + '</p>' : '') +
+              actionsHtml;
+            trackResult.hidden = false;
+          }
+        } catch (err) {
+          if (trackError) {
+            trackError.textContent = err.message || 'We could not find an order matching those details.';
+            trackError.hidden = false;
+          }
+        } finally {
+          if (trackSubmit) trackSubmit.disabled = false;
+        }
+      });
     }
   }
 })(window, document);

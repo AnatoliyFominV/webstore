@@ -141,11 +141,13 @@ while (have_posts()) :
                                 type="button"
                                 class="ws-pdp__zoom-btn"
                                 data-ws-lightbox-open
-                                aria-label="<?php esc_attr_e('Zoom garment photo', 'webstore-atelier'); ?>"
+                                data-ws-lightbox-index="<?php echo esc_attr((string) $idx); ?>"
+                                aria-label="<?php echo esc_attr(ws_t('Zoom garment photo', 'Увеличить фото изделия')); ?>"
                             >
                                 <img
                                     src="<?php echo esc_url((string) $img_url); ?>"
                                     alt="<?php echo esc_attr(sprintf('%s — %d', $title, $idx + 1)); ?>"
+                                    data-ws-pdp-gallery-img="<?php echo esc_attr((string) $idx); ?>"
                                     <?php echo $idx === 0 ? 'data-ws-pdp-primary-img fetchpriority="high"' : 'loading="lazy"'; ?>
                                 >
                             </button>
@@ -258,7 +260,7 @@ while (have_posts()) :
                                 data-ws-variant-id="<?php echo esc_attr($default_variant ? (string) $default_variant['id'] : ''); ?>"
                                 <?php echo ($default_variant === null || $initial_avail <= 0) ? 'disabled' : ''; ?>
                             >
-                                <?php echo ($default_variant === null || $initial_avail <= 0) ? esc_html__('Sold Out', 'webstore-atelier') : esc_html__('Add to Bag', 'webstore-atelier'); ?>
+                                <?php echo ($default_variant === null || $initial_avail <= 0) ? esc_html(ws_t('Sold Out', 'Нет в наличии')) : esc_html(ws_t('Add to Bag', 'В корзину')); ?>
                             </button>
                             <p class="ws-pdp__feedback" data-ws-pdp-feedback role="status" aria-live="polite"></p>
 
