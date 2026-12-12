@@ -135,6 +135,20 @@ def assert_clean_page(
         raise AssertionError(f"{prefix}HTTP >=400 sub-resources: {failed_requests}")
 
     if check_images:
+        # Scroll through the page so loading="lazy" below-the-fold images are fetched & verified
+        page.evaluate(
+            """async () => {
+                const imgs = Array.from(document.querySelectorAll('img'));
+                for (const img of imgs) {
+                    if (img.loading === 'lazy' && (!img.complete || img.naturalWidth === 0)) {
+                        img.scrollIntoView({ behavior: 'instant', block: 'center' });
+                        await new Promise(r => setTimeout(r, 80));
+                    }
+                }
+                window.scrollTo(0, 0);
+            }"""
+        )
+        page.wait_for_timeout(300)
         broken_imgs = page.evaluate(
             """() => {
                 const imgs = Array.from(document.querySelectorAll('img'));
@@ -248,16 +262,18 @@ def run_checkout_journey(
 
         assert_clean_page(page, console_errors, page_errors, failed_requests, label=f"{payment_method} PDP")
 
-        # 2. Navigate to Checkout (either via Cart Drawer CTA or /checkout/)
+        # 2. Navigate to Checkout (prioritize CTA inside open Cart Drawer so backdrop doesn't intercept)
         checkout_cta = find_first_visible(
             page,
             [
-                "a[href*='/checkout']",
+                "#ws-cart-drawer [data-ws-cart-checkout]",
+                "#ws-cart-drawer a[href*='/checkout']",
+                "[data-ws-cart-checkout]",
                 "button:has-text('Checkout')",
                 "a:has-text('Checkout')",
                 "a:has-text('Оформить')",
             ],
-            timeout_ms=2500,
+            timeout_ms=3000,
         )
         if checkout_cta is not None:
             checkout_cta.click()
@@ -358,11 +374,12 @@ def run_checkout_journey(
             pay_btn = find_first_visible(
                 page,
                 [
+                    "[data-testid='tochka-pay-sbp']",
+                    "button[value='approve_sbp']",
                     "button[value='sbp']",
                     "button[data-pay-method='sbp']",
                     "button:has-text('SBP')",
                     "button:has-text('СБП')",
-                    "input[type='submit'][value*='SBP']",
                 ],
                 timeout_ms=5000,
             )
@@ -370,11 +387,12 @@ def run_checkout_journey(
             pay_btn = find_first_visible(
                 page,
                 [
+                    "[data-testid='tochka-pay-card']",
+                    "button[value='approve_card']",
                     "button[value='card']",
                     "button[data-pay-method='card']",
                     "button:has-text('Card')",
                     "button:has-text('Карт')",
-                    "input[type='submit'][value*='Card']",
                 ],
                 timeout_ms=5000,
             )
