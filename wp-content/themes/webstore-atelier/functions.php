@@ -133,6 +133,8 @@ function ws_atelier_enqueue_assets(): void {
         'shopUrl' => esc_url_raw(ws_atelier_page_url('shop')),
         'checkoutUrl' => esc_url_raw(ws_atelier_page_url('checkout')),
         'orderConfirmationUrl' => esc_url_raw(ws_atelier_page_url('order-confirmation')),
+        'clientServiceUrl' => esc_url_raw(ws_atelier_page_url('client-service')),
+        'freeShippingThresholdKopecks' => 1500000,
         'currency' => 'RUB',
         'currencySymbol' => '₽',
     ]);
@@ -192,6 +194,12 @@ function ws_atelier_template_include(string $template): string {
     }
     if (is_page('about')) {
         $custom = WEBSTORE_ATELIER_DIR . '/page-about.php';
+        if (file_exists($custom)) {
+            return $custom;
+        }
+    }
+    if (is_page('client-service')) {
+        $custom = WEBSTORE_ATELIER_DIR . '/page-client-service.php';
         if (file_exists($custom)) {
             return $custom;
         }

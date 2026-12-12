@@ -73,7 +73,7 @@ $shop_url = ws_atelier_page_url('shop');
                                 <span class="ws-radio-card__title"><?php esc_html_e('Courier Delivery', 'webstore-atelier'); ?></span>
                                 <span class="ws-radio-card__desc"><?php esc_html_e('1–2 business days · Moscow & St. Petersburg', 'webstore-atelier'); ?></span>
                             </span>
-                            <span class="ws-radio-card__meta"><?php esc_html_e('Free over 15 000 ₽', 'webstore-atelier'); ?></span>
+                            <span class="ws-radio-card__meta"><?php esc_html_e('500 ₽ · Free ≥ 15 000 ₽', 'webstore-atelier'); ?></span>
                         </label>
 
                         <label class="ws-radio-card">
@@ -91,7 +91,7 @@ $shop_url = ws_atelier_page_url('shop');
                                 <span class="ws-radio-card__title"><?php esc_html_e('Express Parcel Post', 'webstore-atelier'); ?></span>
                                 <span class="ws-radio-card__desc"><?php esc_html_e('3–6 business days across Russia', 'webstore-atelier'); ?></span>
                             </span>
-                            <span class="ws-radio-card__meta"><?php esc_html_e('Tracked', 'webstore-atelier'); ?></span>
+                            <span class="ws-radio-card__meta"><?php esc_html_e('390 ₽ · Free ≥ 15 000 ₽', 'webstore-atelier'); ?></span>
                         </label>
                     </div>
 
@@ -181,10 +181,36 @@ $shop_url = ws_atelier_page_url('shop');
                 <div class="ws-summary-card">
                     <h2 class="ws-summary-card__title"><?php esc_html_e('Order Summary', 'webstore-atelier'); ?></h2>
                     <ul class="ws-summary-items" data-ws-summary-items></ul>
+
+                    <div class="ws-promo-box" data-ws-promo-box>
+                        <div class="ws-promo-box__row">
+                            <label class="ws-sr-only" for="ws-promo-code"><?php esc_html_e('Promo code', 'webstore-atelier'); ?></label>
+                            <input
+                                id="ws-promo-code"
+                                type="text"
+                                class="ws-promo-box__input"
+                                placeholder="<?php esc_attr_e('Promo code (e.g. ATELIER10)', 'webstore-atelier'); ?>"
+                                autocomplete="off"
+                                data-ws-promo-input
+                            >
+                            <button type="button" class="ws-promo-box__btn" data-ws-promo-apply>
+                                <?php esc_html_e('Apply', 'webstore-atelier'); ?>
+                            </button>
+                            <button type="button" class="ws-promo-box__btn ws-promo-box__btn--remove" data-ws-promo-remove hidden>
+                                <?php esc_html_e('Remove', 'webstore-atelier'); ?>
+                            </button>
+                        </div>
+                        <p class="ws-promo-box__feedback" data-ws-promo-feedback role="status" aria-live="polite"></p>
+                    </div>
+
                     <dl class="ws-summary-totals">
                         <div>
                             <dt><?php esc_html_e('Subtotal', 'webstore-atelier'); ?></dt>
                             <dd data-ws-summary-subtotal>0 ₽</dd>
+                        </div>
+                        <div class="ws-summary-totals__discount" data-ws-summary-discount-row hidden>
+                            <dt data-ws-summary-discount-label><?php esc_html_e('Discount', 'webstore-atelier'); ?></dt>
+                            <dd data-ws-summary-discount>0 ₽</dd>
                         </div>
                         <div>
                             <dt><?php esc_html_e('Shipping', 'webstore-atelier'); ?></dt>

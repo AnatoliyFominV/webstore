@@ -25,6 +25,13 @@ $shop_url = ws_atelier_page_url('shop');
             <button type="button" class="ws-close-btn" aria-label="<?php esc_attr_e('Close bag', 'webstore-atelier'); ?>" data-ws-cart-close>&times;</button>
         </div>
 
+        <div class="ws-drawer__shipping-bar" data-ws-shipping-progress hidden>
+            <p class="ws-drawer__shipping-text" data-ws-shipping-progress-text></p>
+            <div class="ws-progress-track" aria-hidden="true">
+                <div class="ws-progress-fill" data-ws-shipping-progress-fill style="width: 0%;"></div>
+            </div>
+        </div>
+
         <div class="ws-drawer__body" data-ws-cart-body>
             <div class="ws-cart-empty" data-ws-cart-empty>
                 <p><?php esc_html_e('Your bag is currently empty.', 'webstore-atelier'); ?></p>

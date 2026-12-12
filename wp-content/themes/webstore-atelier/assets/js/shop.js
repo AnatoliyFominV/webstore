@@ -76,9 +76,9 @@
           '<div class="ws-card__media">' +
             '<img class="ws-card__img ws-card__img--primary" src="' + image + '" alt="' + title + '" loading="lazy" decoding="async">' +
             (soldOut ? '<span class="ws-card__badge">Sold Out</span>' : '') +
-            '<div class="ws-card__hover-bar" aria-hidden="true">' +
+            '<div class="ws-card__hover-bar">' +
               sizesHtml +
-              '<span class="ws-card__hover-price">' + API.escapeHtml(price) + '</span>' +
+              (prod.slug ? '<button type="button" class="ws-card__qv-btn" data-ws-quick-view="' + API.escapeHtml(prod.slug) + '">Quick View</button>' : '') +
             '</div>' +
           '</div>' +
           '<div class="ws-card__meta">' +

@@ -8,6 +8,7 @@
   if (!API) return;
 
   let currentCart = null;
+  let activeShippingMethod = 'courier';
   const listeners = [];
 
   const drawer = document.getElementById('ws-cart-drawer');
@@ -16,6 +17,9 @@
   const footerBox = drawer ? drawer.querySelector('[data-ws-cart-footer]') : null;
   const subtotalEl = drawer ? drawer.querySelector('[data-ws-cart-subtotal]') : null;
   const inlineCountEl = drawer ? drawer.querySelector('[data-ws-cart-count-inline]') : null;
+  const shipBar = drawer ? drawer.querySelector('[data-ws-shipping-progress]') : null;
+  const shipBarText = drawer ? drawer.querySelector('[data-ws-shipping-progress-text]') : null;
+  const shipBarFill = drawer ? drawer.querySelector('[data-ws-shipping-progress-fill]') : null;
 
   function notify(cart) {
     currentCart = cart;
@@ -52,6 +56,7 @@
       itemsList.innerHTML = '';
       if (emptyBox) emptyBox.hidden = false;
       if (footerBox) footerBox.hidden = true;
+      if (shipBar) shipBar.hidden = true;
       return;
     }
 
@@ -59,6 +64,24 @@
     if (footerBox) footerBox.hidden = false;
     if (subtotalEl) {
       subtotalEl.textContent = API.formatRub(cart.subtotal_kopecks || 0);
+    }
+
+    if (shipBar && shipBarText && shipBarFill) {
+      const threshold = Number(
+        cart.free_shipping_threshold_kopecks ||
+        (window.WebstoreConfig && window.WebstoreConfig.freeShippingThresholdKopecks) ||
+        1500000
+      );
+      const subtotal = Number(cart.subtotal_kopecks || 0);
+      const remaining = typeof cart.free_shipping_remaining_kopecks === 'number'
+        ? cart.free_shipping_remaining_kopecks
+        : Math.max(0, threshold - subtotal);
+      const pct = Math.min(100, Math.round((subtotal / Math.max(1, threshold)) * 100));
+      shipBar.hidden = false;
+      shipBarFill.style.width = pct + '%';
+      shipBarText.textContent = remaining > 0
+        ? 'Add ' + API.formatRub(remaining) + ' more for complimentary courier delivery'
+        : 'Complimentary courier delivery unlocked';
     }
 
     itemsList.innerHTML = items.map(function (item) {
@@ -118,15 +141,24 @@
     }, 320);
   }
 
-  async function refresh() {
+  async function refresh(shippingMethod) {
+    if (shippingMethod) {
+      activeShippingMethod = shippingMethod;
+    }
     try {
-      const cart = await API.getCart();
+      const cart = await API.getCart(activeShippingMethod);
       renderCart(cart);
       notify(cart);
       return cart;
     } catch (e) {
       return currentCart;
     }
+  }
+
+  function applyState(cart) {
+    if (!cart) return;
+    renderCart(cart);
+    notify(cart);
   }
 
   async function addItem(variantId, quantity) {
@@ -200,6 +232,7 @@
 
   window.WebstoreCart = {
     refresh: refresh,
+    applyState: applyState,
     addItem: addItem,
     updateQty: updateQty,
     open: openDrawer,

@@ -14,7 +14,7 @@ if (!defined('ABSPATH')) {
 $shop_url = ws_atelier_page_url('shop');
 $lookbook_url = ws_atelier_page_url('lookbook');
 $about_url = ws_atelier_page_url('about');
-$checkout_url = ws_atelier_page_url('checkout');
+$client_service_url = ws_atelier_page_url('client-service');
 $site_name = get_bloginfo('name') ?: 'ATELIER';
 ?>
 </main>
@@ -27,8 +27,8 @@ $site_name = get_bloginfo('name') ?: 'ATELIER';
                 <a href="<?php echo esc_url(add_query_arg('category', 'women', $shop_url)); ?>"><?php esc_html_e('Women', 'webstore-atelier'); ?></a>
                 <a href="<?php echo esc_url(add_query_arg('category', 'men', $shop_url)); ?>"><?php esc_html_e('Men', 'webstore-atelier'); ?></a>
                 <a href="<?php echo esc_url($lookbook_url); ?>"><?php esc_html_e('Lookbook', 'webstore-atelier'); ?></a>
-                <a href="<?php echo esc_url($about_url); ?>"><?php esc_html_e('Atelier', 'webstore-atelier'); ?></a>
-                <a href="<?php echo esc_url($checkout_url); ?>"><?php esc_html_e('Client Service', 'webstore-atelier'); ?></a>
+                <a href="<?php echo esc_url($about_url); ?>"><?php esc_html_e('About', 'webstore-atelier'); ?></a>
+                <a href="<?php echo esc_url($client_service_url); ?>"><?php esc_html_e('Client Service', 'webstore-atelier'); ?></a>
             </nav>
 
             <form class="ws-newsletter" action="#" method="post" onsubmit="event.preventDefault(); this.querySelector('[data-ws-nl-note]').hidden = false;">
@@ -59,6 +59,7 @@ $site_name = get_bloginfo('name') ?: 'ATELIER';
 
 <?php get_template_part('template-parts/cart-drawer'); ?>
 <?php get_template_part('template-parts/size-guide-modal'); ?>
+<?php get_template_part('template-parts/quick-view-modal'); ?>
 
 <?php wp_footer(); ?>
 </body>
