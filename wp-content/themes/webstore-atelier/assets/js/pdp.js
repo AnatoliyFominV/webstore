@@ -140,82 +140,14 @@
           selectedSize = String(fallback.size);
         }
       }
-      if (restockForm && restockEmail) {
-    restockForm.addEventListener('submit', async function (ev) {
-      ev.preventDefault();
-      const variantId = addBtn ? addBtn.getAttribute('data-ws-variant-id') : '';
-      const email = restockEmail.value.trim();
-      if (!variantId || !email) {
-        if (restockFeedback) {
-          restockFeedback.textContent = 'Please enter a valid email address.';
-          restockFeedback.classList.add('is-error');
-        }
-        return;
-      }
-      if (restockSubmit) restockSubmit.disabled = true;
-      if (restockFeedback) {
-        restockFeedback.textContent = '';
-        restockFeedback.classList.remove('is-error');
-      }
-      try {
-        const res = await API.subscribeRestock(variantId, email);
-        if (restockFeedback) {
-          restockFeedback.textContent = (res && res.message) || 'We will email you as soon as this piece returns.';
-        }
-        restockEmail.value = '';
-      } catch (err) {
-        if (restockFeedback) {
-          restockFeedback.textContent = err.message || 'Unable to register restock alert.';
-          restockFeedback.classList.add('is-error');
-        }
-      } finally {
-        if (restockSubmit) restockSubmit.disabled = false;
-      }
-    });
-  }
-
-  updateUI();
+      updateUI();
     });
   });
 
   sizeBtns.forEach(function (btn) {
     btn.addEventListener('click', function () {
       selectedSize = btn.getAttribute('data-ws-size-btn') || '';
-      if (restockForm && restockEmail) {
-    restockForm.addEventListener('submit', async function (ev) {
-      ev.preventDefault();
-      const variantId = addBtn ? addBtn.getAttribute('data-ws-variant-id') : '';
-      const email = restockEmail.value.trim();
-      if (!variantId || !email) {
-        if (restockFeedback) {
-          restockFeedback.textContent = 'Please enter a valid email address.';
-          restockFeedback.classList.add('is-error');
-        }
-        return;
-      }
-      if (restockSubmit) restockSubmit.disabled = true;
-      if (restockFeedback) {
-        restockFeedback.textContent = '';
-        restockFeedback.classList.remove('is-error');
-      }
-      try {
-        const res = await API.subscribeRestock(variantId, email);
-        if (restockFeedback) {
-          restockFeedback.textContent = (res && res.message) || 'We will email you as soon as this piece returns.';
-        }
-        restockEmail.value = '';
-      } catch (err) {
-        if (restockFeedback) {
-          restockFeedback.textContent = err.message || 'Unable to register restock alert.';
-          restockFeedback.classList.add('is-error');
-        }
-      } finally {
-        if (restockSubmit) restockSubmit.disabled = false;
-      }
-    });
-  }
-
-  updateUI();
+      updateUI();
     });
   });
 
