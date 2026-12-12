@@ -128,14 +128,14 @@ fi
 echo "==> [3/5] Local HTTPS Proxy & RU VPS Bootstrap Tests"
 if [ -f "tests/test_local_https_proxy.py" ]; then
   echo "    Running tests/test_local_https_proxy.py"
-  python3 tests/test_local_https_proxy.py
+  env -u SITE_URL -u WP_DEBUG -u TOCHKA_MERCHANT_ID -u WEBSTORE_TOCHKA_MODE python3 tests/test_local_https_proxy.py
 else
   echo "ERROR: Missing tests/test_local_https_proxy.py" >&2
   exit 1
 fi
 if [ -f "tests/test_vps_bootstrap.sh" ]; then
   echo "    Running tests/test_vps_bootstrap.sh"
-  bash tests/test_vps_bootstrap.sh
+  env -u SITE_URL -u WP_DEBUG -u TOCHKA_MERCHANT_ID -u WEBSTORE_TOCHKA_MODE bash tests/test_vps_bootstrap.sh
 else
   echo "ERROR: Missing tests/test_vps_bootstrap.sh" >&2
   exit 1
