@@ -1,0 +1,462 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * SQLite ("LightSQL") Core Test Suite
+ *
+ * Verifies:
+ *  1. SQLite extensions, WAL mode, foreign_keys, busy_timeout, synchronous pragmas
+ *  2. Canonical schema creation & idempotent re-runs (`wp_ws_*` tables & indexes)
+ *  3. Variant CRUD, unique SKU, stock availability, reservation & oversell prevention
+ *  4. Exact integer kopecks arithmetic & boundary ruble conversion (zero float drift)
+ *  5. Cart lifecycle (add, upsert, update, delete, CHECK(quantity > 0), CASCADE delete)
+ *  6. Order creation, immutable item snapshots, status transitions & CASCADE delete
+ *  7. Hot online backup via VACUUM INTO under active WAL mode
+ *  8. Optional live REST API integration checks when WEBSTORE_TEST_URL is set
+ */
+
+require_once __DIR__ . '/bootstrap.php';
+
+$runner = new WsTestRunner('SQLite Core Suite');
+$dbPath = ws_create_temp_sqlite_path('ws_sqlite_core_');
+
+$pdo = new PDO('sqlite:' . $dbPath, null, null, [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+]);
+
+// ---------------------------------------------------------------------------
+// 1. Engine & Pragmas
+// ---------------------------------------------------------------------------
+$runner->test('SQLite3 and PDO_SQLite extensions are loaded', static function (): void {
+    ws_assert_true(extension_loaded('pdo_sqlite'), 'pdo_sqlite must be loaded');
+    ws_assert_true(extension_loaded('sqlite3'), 'sqlite3 must be loaded');
+});
+
+$runner->test('Schema creation applies WAL mode, foreign_keys=ON, busy_timeout=5000', static function () use ($pdo): void {
+    ws_apply_canonical_schema($pdo);
+
+    $journalMode = strtolower((string) $pdo->query('PRAGMA journal_mode')->fetchColumn());
+    ws_assert_same('wal', $journalMode, 'journal_mode');
+
+    $foreignKeys = (int) $pdo->query('PRAGMA foreign_keys')->fetchColumn();
+    ws_assert_same(1, $foreignKeys, 'foreign_keys');
+
+    $busyTimeout = (int) $pdo->query('PRAGMA busy_timeout')->fetchColumn();
+    ws_assert_same(5000, $busyTimeout, 'busy_timeout');
+
+    $synchronous = (int) $pdo->query('PRAGMA synchronous')->fetchColumn();
+    ws_assert_same(1, $synchronous, 'synchronous (1 = NORMAL)');
+});
+
+$runner->test('All 6 custom tables and 3 indexes exist and migration is idempotent', static function () use ($pdo): void {
+    // Re-running schema must succeed without error
+    ws_apply_canonical_schema($pdo);
+
+    $tables = $pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'wp_ws_%'")
+        ->fetchAll(PDO::FETCH_COLUMN);
+    sort($tables);
+
+    $expectedTables = [
+        'wp_ws_cart_items',
+        'wp_ws_carts',
+        'wp_ws_order_items',
+        'wp_ws_orders',
+        'wp_ws_payment_events',
+        'wp_ws_variants',
+    ];
+    ws_assert_same($expectedTables, $tables, 'Expected custom LightSQL tables');
+
+    $indexes = $pdo->query("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_ws_%'")
+        ->fetchAll(PDO::FETCH_COLUMN);
+    sort($indexes);
+
+    ws_assert_same(
+        ['idx_ws_orders_op', 'idx_ws_orders_status', 'idx_ws_variants_product'],
+        $indexes,
+        'Expected custom LightSQL indexes'
+    );
+});
+
+// ---------------------------------------------------------------------------
+// 2. Variants & Stock Checks
+// ---------------------------------------------------------------------------
+$runner->test('Variant insert, unique SKU constraint, and available stock calculation', static function () use ($pdo): void {
+    $stmt = $pdo->prepare(
+        'INSERT INTO wp_ws_variants (product_id, sku, size, color_name, color_hex, price_kopecks, compare_at_kopecks, stock_qty, reserved_qty, is_active, sort_order)
+         VALUES (:product_id, :sku, :size, :color_name, :color_hex, :price, :compare_at, :stock, :reserved, 1, :sort)'
+    );
+    $stmt->execute([
+        ':product_id' => 101,
+        ':sku' => 'ATELIER-COAT-OAT-M',
+        ':size' => 'M',
+        ':color_name' => 'Oat',
+        ':color_hex' => '#DDD6CC',
+        ':price' => 1490000, // 14,900.00 RUB
+        ':compare_at' => 1850000,
+        ':stock' => 5,
+        ':reserved' => 0,
+        ':sort' => 1,
+    ]);
+    $stmt->execute([
+        ':product_id' => 102,
+        ':sku' => 'ATELIER-KNIT-BLK-S',
+        ':size' => 'S',
+        ':color_name' => 'Charcoal',
+        ':color_hex' => '#262422',
+        ':price' => 895050, // 8,950.50 RUB
+        ':compare_at' => null,
+        ':stock' => 2,
+        ':reserved' => 1,
+        ':sort' => 2,
+    ]);
+
+    // Duplicate SKU must fail UNIQUE constraint
+    ws_assert_throws(static function () use ($stmt): void {
+        $stmt->execute([
+            ':product_id' => 101,
+            ':sku' => 'ATELIER-COAT-OAT-M',
+            ':size' => 'L',
+            ':color_name' => 'Oat',
+            ':color_hex' => '#DDD6CC',
+            ':price' => 1490000,
+            ':compare_at' => null,
+            ':stock' => 3,
+            ':reserved' => 0,
+            ':sort' => 3,
+        ]);
+    }, PDOException::class, 'Duplicate SKU must violate UNIQUE constraint');
+
+    $row = $pdo->query("SELECT stock_qty, reserved_qty, (stock_qty - reserved_qty) AS available_qty FROM wp_ws_variants WHERE sku = 'ATELIER-KNIT-BLK-S'")
+        ->fetch();
+    ws_assert_same(2, (int) $row['stock_qty']);
+    ws_assert_same(1, (int) $row['reserved_qty']);
+    ws_assert_same(1, (int) $row['available_qty']);
+});
+
+$runner->test('Atomic stock reservation prevents overselling and finalizes cleanly', static function () use ($pdo): void {
+    $reserve = static function (PDO $pdo, string $sku, int $qty): bool {
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare(
+                'UPDATE wp_ws_variants
+                 SET reserved_qty = reserved_qty + :qty, updated_at = datetime(\'now\')
+                 WHERE sku = :sku AND is_active = 1 AND (stock_qty - reserved_qty) >= :qty_check'
+            );
+            $stmt->bindValue(':qty', $qty, PDO::PARAM_INT);
+            $stmt->bindValue(':sku', $sku, PDO::PARAM_STR);
+            $stmt->bindValue(':qty_check', $qty, PDO::PARAM_INT);
+            $stmt->execute();
+            $updated = $stmt->rowCount();
+            if ($updated !== 1) {
+                $pdo->rollBack();
+                return false;
+            }
+            $pdo->commit();
+            return true;
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    };
+
+    // SKU ATELIER-COAT-OAT-M has stock_qty=5, reserved_qty=0
+    ws_assert_true($reserve($pdo, 'ATELIER-COAT-OAT-M', 3), 'Reserving 3 of 5 should succeed');
+    ws_assert_false($reserve($pdo, 'ATELIER-COAT-OAT-M', 3), 'Reserving 3 more when only 2 available must fail');
+    ws_assert_true($reserve($pdo, 'ATELIER-COAT-OAT-M', 2), 'Reserving remaining 2 should succeed');
+    ws_assert_false($reserve($pdo, 'ATELIER-COAT-OAT-M', 1), 'Reserving when 0 available must fail');
+
+    // Finalize 3 units on payment (deduct both stock_qty and reserved_qty)
+    $finalize = $pdo->prepare(
+        'UPDATE wp_ws_variants
+         SET stock_qty = stock_qty - :qty, reserved_qty = MAX(0, reserved_qty - :qty2)
+         WHERE sku = :sku AND stock_qty >= :qty3'
+    );
+    $finalize->bindValue(':qty', 3, PDO::PARAM_INT);
+    $finalize->bindValue(':qty2', 3, PDO::PARAM_INT);
+    $finalize->bindValue(':qty3', 3, PDO::PARAM_INT);
+    $finalize->bindValue(':sku', 'ATELIER-COAT-OAT-M', PDO::PARAM_STR);
+    $finalize->execute();
+    ws_assert_same(1, $finalize->rowCount());
+
+    $row = $pdo->query("SELECT stock_qty, reserved_qty FROM wp_ws_variants WHERE sku = 'ATELIER-COAT-OAT-M'")->fetch();
+    ws_assert_same(2, (int) $row['stock_qty'], 'Remaining physical stock after 3 paid');
+    ws_assert_same(2, (int) $row['reserved_qty'], 'Remaining reserved stock');
+
+    // Release remaining 2 reserved units (e.g. cancelled checkout)
+    $pdo->exec("UPDATE wp_ws_variants SET reserved_qty = MAX(0, reserved_qty - 2) WHERE sku = 'ATELIER-COAT-OAT-M'");
+    $row = $pdo->query("SELECT stock_qty, reserved_qty FROM wp_ws_variants WHERE sku = 'ATELIER-COAT-OAT-M'")->fetch();
+    ws_assert_same(2, (int) $row['stock_qty']);
+    ws_assert_same(0, (int) $row['reserved_qty']);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Kopecks Arithmetic (Zero Float Drift)
+// ---------------------------------------------------------------------------
+$runner->test('Integer kopecks arithmetic avoids floating-point drift and serializes cleanly to RUB', static function (): void {
+    $toRubles = static fn (int $kopecks): float => round($kopecks / 100, 2);
+    $fromRubles = static fn (float|int|string $rubles): int => (int) round(((float) $rubles) * 100);
+
+    // Classic IEEE 754 float trap: 19.99 * 3 + 0.10 + 0.20
+    $line1 = 1999 * 3;      // 5997 kopecks = 59.97 RUB
+    $line2 = 10 + 20;       // 30 kopecks = 0.30 RUB
+    $shipping = 50000;      // 500.00 RUB
+    $discount = 10000;      // 100.00 RUB
+    $subtotal = $line1 + $line2; // 6027 kopecks = 60.27 RUB
+    $total = max(0, $subtotal + $shipping - $discount); // 46027 kopecks = 460.27 RUB
+
+    ws_assert_same(6027, $subtotal, 'Subtotal in kopecks');
+    ws_assert_same(46027, $total, 'Total in kopecks');
+    ws_assert_same(460.27, $toRubles($total), 'Total in RUB');
+    ws_assert_same(46027, $fromRubles('460.27'), 'Round-trip RUB -> kopecks');
+
+    // Edge case: 14900.00 RUB + 8950.50 RUB * 2 = 32801.00 RUB
+    $coatSubtotal = 1490000 + (895050 * 2);
+    ws_assert_same(3280100, $coatSubtotal);
+    ws_assert_same(32801.0, $toRubles($coatSubtotal));
+    ws_assert_same(3280100, $fromRubles(32801.00));
+
+    // Over-discount clamps at 0 kopecks
+    $clamped = max(0, 10000 - 25000);
+    ws_assert_same(0, $clamped);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Cart Operations & Constraints
+// ---------------------------------------------------------------------------
+$runner->test('Cart CRUD, UNIQUE(cart_id, variant_id), CHECK(quantity > 0), and CASCADE delete', static function () use ($pdo): void {
+    $cartId = bin2hex(random_bytes(16));
+    $variant1Id = (int) $pdo->query("SELECT id FROM wp_ws_variants WHERE sku = 'ATELIER-COAT-OAT-M'")->fetchColumn();
+    $variant2Id = (int) $pdo->query("SELECT id FROM wp_ws_variants WHERE sku = 'ATELIER-KNIT-BLK-S'")->fetchColumn();
+
+    $pdo->prepare("INSERT INTO wp_ws_carts (id, currency, expires_at) VALUES (:id, 'RUB', datetime('now', '+7 days'))")
+        ->execute([':id' => $cartId]);
+
+    // Add item 1
+    $upsert = $pdo->prepare(
+        "INSERT INTO wp_ws_cart_items (cart_id, variant_id, quantity)
+         VALUES (:cart_id, :variant_id, :qty)
+         ON CONFLICT(cart_id, variant_id) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = datetime('now')"
+    );
+    $upsert->execute([':cart_id' => $cartId, ':variant_id' => $variant1Id, ':qty' => 1]);
+    // Upsert same variant increments quantity
+    $upsert->execute([':cart_id' => $cartId, ':variant_id' => $variant1Id, ':qty' => 1]);
+    // Add item 2
+    $upsert->execute([':cart_id' => $cartId, ':variant_id' => $variant2Id, ':qty' => 1]);
+
+    $qty1 = (int) $pdo->query("SELECT quantity FROM wp_ws_cart_items WHERE cart_id = '{$cartId}' AND variant_id = {$variant1Id}")->fetchColumn();
+    ws_assert_same(2, $qty1, 'Upsert must increment quantity to 2');
+
+    // CHECK(quantity > 0) must reject 0 and negative values
+    ws_assert_throws(static function () use ($pdo, $cartId, $variant1Id): void {
+        $pdo->prepare('UPDATE wp_ws_cart_items SET quantity = 0 WHERE cart_id = :c AND variant_id = :v')
+            ->execute([':c' => $cartId, ':v' => $variant1Id]);
+    }, PDOException::class, 'quantity=0 must violate CHECK(quantity > 0)');
+
+    ws_assert_throws(static function () use ($pdo, $cartId, $variant2Id): void {
+        $pdo->prepare('INSERT INTO wp_ws_cart_items (cart_id, variant_id, quantity) VALUES (:c, :v, -2)')
+            ->execute([':c' => $cartId, ':v' => 9999]);
+    }, PDOException::class, 'negative quantity must violate CHECK(quantity > 0)');
+
+    // Compute cart subtotal via SQL JOIN
+    $subtotal = (int) $pdo->query(
+        "SELECT SUM(ci.quantity * v.price_kopecks)
+         FROM wp_ws_cart_items ci
+         JOIN wp_ws_variants v ON v.id = ci.variant_id
+         WHERE ci.cart_id = '{$cartId}'"
+    )->fetchColumn();
+    ws_assert_same(1490000 * 2 + 895050, $subtotal, 'Cart SQL subtotal in kopecks');
+
+    // Delete cart -> items must CASCADE delete
+    $pdo->prepare('DELETE FROM wp_ws_carts WHERE id = :id')->execute([':id' => $cartId]);
+    $remaining = (int) $pdo->query("SELECT COUNT(*) FROM wp_ws_cart_items WHERE cart_id = '{$cartId}'")->fetchColumn();
+    ws_assert_same(0, $remaining, 'ON DELETE CASCADE must remove cart items');
+});
+
+// ---------------------------------------------------------------------------
+// 5. Order Creation, Immutable Snapshots & Lifecycle
+// ---------------------------------------------------------------------------
+$runner->test('Order creation stores immutable snapshots, unique order_number, and transitions status', static function () use ($pdo): void {
+    $variantId = (int) $pdo->query("SELECT id FROM wp_ws_variants WHERE sku = 'ATELIER-COAT-OAT-M'")->fetchColumn();
+    $orderNum = 'WS-2026-00001';
+    $token = bin2hex(random_bytes(16));
+
+    $pdo->beginTransaction();
+    $pdo->prepare(
+        "INSERT INTO wp_ws_orders (
+            order_number, access_token, status, currency,
+            subtotal_kopecks, shipping_kopecks, discount_kopecks, total_kopecks,
+            customer_name, customer_email, customer_phone,
+            shipping_method, shipping_address_json, payment_provider, payment_mode
+        ) VALUES (
+            :order_number, :token, 'pending', 'RUB',
+            :subtotal, :shipping, 0, :total,
+            'Anna Ivanova', 'anna@example.com', '+79991234567',
+            'courier', :addr, 'tochka', 'card,sbp'
+        )"
+    )->execute([
+        ':order_number' => $orderNum,
+        ':token' => $token,
+        ':subtotal' => 1490000,
+        ':shipping' => 50000,
+        ':total' => 1540000,
+        ':addr' => json_encode(['city' => 'Moscow', 'street' => 'Patriarshie 12', 'postal_code' => '123001'], JSON_THROW_ON_ERROR),
+    ]);
+    $orderId = (int) $pdo->lastInsertId();
+
+    $pdo->prepare(
+        "INSERT INTO wp_ws_order_items (
+            order_id, product_id, variant_id, sku, title_snapshot, variant_snapshot,
+            unit_price_kopecks, quantity, line_total_kopecks
+        ) VALUES (
+            :order_id, 101, :variant_id, 'ATELIER-COAT-OAT-M', 'Linen Trench Coat', 'Oat / M',
+            1490000, 1, 1490000
+        )"
+    )->execute([':order_id' => $orderId, ':variant_id' => $variantId]);
+    $pdo->commit();
+
+    // Duplicate order_number must fail UNIQUE constraint
+    ws_assert_throws(static function () use ($pdo, $orderNum): void {
+        $pdo->prepare(
+            "INSERT INTO wp_ws_orders (
+                order_number, access_token, status, currency,
+                subtotal_kopecks, shipping_kopecks, discount_kopecks, total_kopecks,
+                customer_name, customer_email, customer_phone,
+                shipping_method, shipping_address_json
+            ) VALUES (:num, 'tok2', 'pending', 'RUB', 100, 0, 0, 100, 'X', 'x@y.z', '+7000', 'courier', '{}')"
+        )->execute([':num' => $orderNum]);
+    }, PDOException::class, 'Duplicate order_number must fail UNIQUE constraint');
+
+    // Mutate catalog variant price after order creation -> order item snapshot must stay unchanged
+    $pdo->exec("UPDATE wp_ws_variants SET price_kopecks = 1990000 WHERE id = {$variantId}");
+    $snapPrice = (int) $pdo->query("SELECT unit_price_kopecks FROM wp_ws_order_items WHERE order_id = {$orderId}")->fetchColumn();
+    ws_assert_same(1490000, $snapPrice, 'Order item snapshot price must remain immutable');
+
+    // Status transitions: pending -> awaiting_payment -> paid
+    $pdo->prepare("UPDATE wp_ws_orders SET status = 'awaiting_payment', tochka_operation_id = :op, tochka_payment_link = :link WHERE id = :id")
+        ->execute([':op' => 'op-uuid-0001', ':link' => 'http://127.0.0.1:8080/wp-json/webstore-tochka/v1/sandbox-pay/op-uuid-0001', ':id' => $orderId]);
+    $pdo->prepare("UPDATE wp_ws_orders SET status = 'paid', paid_at = datetime('now') WHERE id = :id")
+        ->execute([':id' => $orderId]);
+
+    $order = $pdo->query("SELECT status, paid_at, total_kopecks FROM wp_ws_orders WHERE id = {$orderId}")->fetch();
+    ws_assert_same('paid', $order['status']);
+    ws_assert_true($order['paid_at'] !== null && $order['paid_at'] !== '', 'paid_at must be populated');
+    ws_assert_same(1540000, (int) $order['total_kopecks']);
+});
+
+// ---------------------------------------------------------------------------
+// 6. Hot Backup via VACUUM INTO under WAL Mode
+// ---------------------------------------------------------------------------
+$runner->test('VACUUM INTO creates a consistent readable snapshot under WAL mode', static function () use ($dbPath): void {
+    $backupPath = $dbPath . '.backup.sqlite';
+    $sqlite = new SQLite3($dbPath);
+    $ok = $sqlite->exec("VACUUM INTO '" . SQLite3::escapeString($backupPath) . "'");
+    $sqlite->close();
+
+    ws_assert_true($ok, 'VACUUM INTO must succeed');
+    ws_assert_true(file_exists($backupPath) && filesize($backupPath) > 0, 'Backup file must exist and be non-empty');
+
+    $verifyPdo = new PDO('sqlite:' . $backupPath);
+    $orderCount = (int) $verifyPdo->query('SELECT COUNT(*) FROM wp_ws_orders')->fetchColumn();
+    ws_assert_same(1, $orderCount, 'Backup snapshot must contain committed order');
+});
+
+// ---------------------------------------------------------------------------
+// 7. Optional Live Server REST API Integration Checks
+// ---------------------------------------------------------------------------
+$liveUrl = getenv('WEBSTORE_TEST_URL');
+if (is_string($liveUrl) && $liveUrl !== '') {
+    $baseUrl = rtrim($liveUrl, '/');
+
+    $runner->test("Live API: GET /wp-json/webstore/v1/health reports SQLite WAL mode", static function () use ($baseUrl): void {
+        $resp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/health");
+        ws_assert_same(200, $resp['status'], 'Health endpoint HTTP status');
+        $data = json_decode($resp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same('ok', $data['status'] ?? null, 'health.status');
+        ws_assert_same('sqlite', strtolower((string) ($data['engine'] ?? '')), 'health.engine');
+        ws_assert_same('wal', strtolower((string) ($data['journal_mode'] ?? '')), 'health.journal_mode');
+    });
+
+    $runner->test("Live API: Catalog -> Cart -> Checkout -> Order lookup flow", static function () use ($baseUrl): void {
+        $prodResp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/products");
+        ws_assert_same(200, $prodResp['status'], 'GET /products HTTP status');
+        $catalog = json_decode($prodResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($catalog['items']), 'Catalog must contain seeded products');
+
+        $chosenVariant = null;
+        foreach ($catalog['items'] as $item) {
+            foreach (($item['variants'] ?? []) as $v) {
+                $avail = (int) ($v['available_qty'] ?? ((int) ($v['stock_qty'] ?? 0) - (int) ($v['reserved_qty'] ?? 0)));
+                if ($avail > 0) {
+                    $chosenVariant = $v;
+                    break 2;
+                }
+            }
+        }
+        ws_assert_true($chosenVariant !== null, 'At least one in-stock variant must exist in catalog');
+
+        // Add to cart
+        $addResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/items",
+            json_encode(['variant_id' => (int) $chosenVariant['id'], 'quantity' => 1], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true($addResp['status'] >= 200 && $addResp['status'] < 300, "POST /cart/items returned HTTP {$addResp['status']}: {$addResp['body']}");
+        $cart = json_decode($addResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        $cartToken = (string) ($cart['cart_token'] ?? $cart['cart_id'] ?? '');
+        ws_assert_true($cartToken !== '', 'Cart response must include cart_token');
+        ws_assert_same(1, (int) ($cart['item_count'] ?? 0), 'Cart item_count must be 1');
+
+        // Update item quantity to 2 and back to 1
+        $itemId = (int) ($cart['items'][0]['id'] ?? 0);
+        ws_assert_true($itemId > 0, 'Cart item must have positive id');
+        $patchResp = ws_http_request(
+            'PATCH',
+            "{$baseUrl}/wp-json/webstore/v1/cart/items/{$itemId}",
+            json_encode(['quantity' => 2], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
+        ws_assert_same(200, $patchResp['status'], 'PATCH /cart/items/{id} status');
+        $cartAfterPatch = json_decode($patchResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same(2, (int) ($cartAfterPatch['item_count'] ?? 0), 'Cart item_count after PATCH=2');
+
+        // Checkout
+        $checkoutPayload = [
+            'customer_name' => 'QA Test Shopper',
+            'customer_email' => 'qa@webstore.local',
+            'customer_phone' => '+79991112233',
+            'shipping_method' => 'courier',
+            'shipping_address' => [
+                'city' => 'Moscow',
+                'street' => 'Tverskaya 1',
+                'postal_code' => '125009',
+                'apartment' => '4',
+            ],
+            'payment_modes' => ['card', 'sbp'],
+        ];
+        $chkResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/checkout",
+            json_encode($checkoutPayload, JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
+        ws_assert_true(in_array($chkResp['status'], [200, 201], true), "POST /checkout returned HTTP {$chkResp['status']}: {$chkResp['body']}");
+        $order = json_decode($chkResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($order['order_number']), 'Checkout must return order_number');
+        ws_assert_true(!empty($order['access_token']), 'Checkout must return access_token');
+        ws_assert_true(!empty($order['payment_link']), 'Checkout must return payment_link');
+
+        // Order lookup with access token
+        $lookupUrl = "{$baseUrl}/wp-json/webstore/v1/orders/" . rawurlencode((string) $order['order_number'])
+            . '?token=' . rawurlencode((string) $order['access_token']);
+        $ordResp = ws_http_request('GET', $lookupUrl);
+        ws_assert_same(200, $ordResp['status'], 'GET /orders/{order_number}?token=... status');
+        $ordData = json_decode($ordResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same($order['order_number'], $ordData['order_number'] ?? null);
+    });
+}
+
+exit($runner->finish());
