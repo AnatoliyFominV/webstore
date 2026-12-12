@@ -34,18 +34,43 @@ Options:
 EOF
 }
 
+require_option_value() {
+  local opt="$1"
+  if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+    echo "ERROR: Option '${opt}' requires a value." >&2
+    usage >&2
+    exit 2
+  fi
+}
+
+validate_port() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Invalid ${name} '${value}' (must match ^[0-9]+$ in range 1024..65535)." >&2
+    exit 2
+  fi
+  if (( 10#$value < 1024 || 10#$value > 65535 )); then
+    echo "ERROR: Invalid ${name} '${value}' (must be in range 1024..65535)." >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode)
-      MODE="${2:-}"
+      require_option_value "$1" "${2:-}"
+      MODE="$2"
       shift 2
       ;;
     --port)
-      HTTPS_PORT="${2:-}"
+      require_option_value "$1" "${2:-}"
+      HTTPS_PORT="$2"
       shift 2
       ;;
     --backend-port)
-      BACKEND_PORT="${2:-}"
+      require_option_value "$1" "${2:-}"
+      BACKEND_PORT="$2"
       BACKEND_PORT_EXPLICIT=1
       shift 2
       ;;
@@ -85,8 +110,22 @@ case "$MODE" in
     ;;
 esac
 
+validate_port "--port" "$HTTPS_PORT"
+HTTPS_PORT=$((10#$HTTPS_PORT))
+validate_port "--backend-port" "$BACKEND_PORT"
+BACKEND_PORT=$((10#$BACKEND_PORT))
+
 if [[ "$BACKEND_PORT_EXPLICIT" -eq 0 && "$HTTPS_PORT" == "$BACKEND_PORT" ]]; then
-  BACKEND_PORT=$((HTTPS_PORT + 1))
+  if (( HTTPS_PORT < 65535 )); then
+    BACKEND_PORT=$((HTTPS_PORT + 1))
+  else
+    BACKEND_PORT=$((HTTPS_PORT - 1))
+  fi
+fi
+
+if [[ "$HTTPS_PORT" == "$BACKEND_PORT" ]]; then
+  echo "ERROR: --port and --backend-port must differ (both are ${HTTPS_PORT})." >&2
+  exit 2
 fi
 
 docker_available() {
@@ -205,9 +244,11 @@ stop_native() {
 status_native() {
   local port="$HTTPS_PORT"
   if [[ -f "$RUN_DIR/state.env" ]]; then
-    # shellcheck disable=SC1090
-    source "$RUN_DIR/state.env"
-    port="${HTTPS_PORT:-$port}"
+    local saved_port
+    saved_port="$(awk -F= '$1=="HTTPS_PORT"{print $2; exit}' "$RUN_DIR/state.env" 2>/dev/null || true)"
+    if [[ "$saved_port" =~ ^[0-9]+$ ]] && (( 10#$saved_port >= 1024 && 10#$saved_port <= 65535 )); then
+      port=$((10#$saved_port))
+    fi
   fi
   local php_up="stopped"
   local proxy_up="stopped"
@@ -323,7 +364,6 @@ start_docker() {
   echo "==> Starting Docker Compose HTTPS stack at ${site_url}..."
   LOCAL_HTTPS_PORT="$HTTPS_PORT" \
     LOCAL_BACKEND_PORT="$BACKEND_PORT" \
-    LOCAL_RESEED="$RESEED" \
     SITE_URL="$site_url" \
     docker compose -f "$COMPOSE_FILE" up --build -d
 

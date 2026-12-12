@@ -15,7 +15,6 @@ services:
       SITE_URL: "https://127.0.0.1:${LOCAL_HTTPS_PORT:-8443}"
       WEBSTORE_TOCHKA_MODE: "${WEBSTORE_TOCHKA_MODE:-sandbox}"
       WP_DEBUG: "${WP_DEBUG:-true}"
-      RESEED: "${LOCAL_RESEED:-0}"
     expose:
       - "8444"
     volumes:

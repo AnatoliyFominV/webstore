@@ -10,17 +10,16 @@ ARG BACKEND_PORT=8444
 ENV BACKEND_PORT=${BACKEND_PORT} \
     SITE_URL=https://127.0.0.1:${LOCAL_HTTPS_PORT} \
     WEBSTORE_TOCHKA_MODE=sandbox \
-    WP_DEBUG=true \
-    RESEED=0
+    WP_DEBUG=true
 
 WORKDIR /app
-COPY . /app
+COPY scripts/ /app/scripts/
+COPY wp-content/ /app/wp-content/
 
-RUN rm -rf /app/.local-wp \
- && chmod +x scripts/*.sh scripts/https-proxy.py \
+RUN chmod +x /app/scripts/*.sh /app/scripts/https-proxy.py \
  && HOST=0.0.0.0 SITE_URL="https://127.0.0.1:${LOCAL_HTTPS_PORT}" \
-    ./scripts/setup-local.sh --no-server --port "${BACKEND_PORT}"
+    /app/scripts/setup-local.sh --no-server --port "${BACKEND_PORT}"
 
 EXPOSE 8444
 
-CMD ["bash", "-c", "set -euo pipefail; WP_DIR=/app/.local-wp/wordpress; mkdir -p \"$WP_DIR/wp-content/database\" \"$WP_DIR/wp-content/uploads\"; if [ \"${RESEED:-0}\" = \"1\" ]; then php /app/scripts/bootstrap-wp.php \"$WP_DIR\" --reseed; else php /app/scripts/bootstrap-wp.php \"$WP_DIR\"; fi; exec php -S \"0.0.0.0:${BACKEND_PORT:-8444}\" -t \"$WP_DIR\" /app/scripts/wp-router.php"]
+CMD ["bash", "-c", "set -euo pipefail; WP_DIR=/app/.local-wp/wordpress; mkdir -p \"$WP_DIR/wp-content/database\" \"$WP_DIR/wp-content/uploads\"; php /app/scripts/bootstrap-wp.php \"$WP_DIR\"; exec php -S \"0.0.0.0:${BACKEND_PORT:-8444}\" -t \"$WP_DIR\" /app/scripts/wp-router.php"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -262,10 +263,32 @@ class TestLocalHttpsProxy(unittest.TestCase):
         self.assertEqual(status, 302)
         self.assertEqual(headers.get("Location"), "https://127.0.0.1:8443/shop/?from=redirect")
 
+    def _raw_https_request(self, raw_request: bytes) -> tuple[int, bytes]:
+        ctx = ssl._create_unverified_context()
+        with socket.create_connection(("127.0.0.1", self.proxy_port), timeout=5) as raw_sock:
+            with ctx.wrap_socket(raw_sock, server_hostname="localhost") as tls_sock:
+                tls_sock.sendall(raw_request)
+                chunks: list[bytes] = []
+                while True:
+                    chunk = tls_sock.recv(4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+        response = b"".join(chunks)
+        status_line = response.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        parts = status_line.split(" ", 2)
+        if len(parts) < 2 or not parts[1].isdigit():
+            raise AssertionError(f"Unexpected raw HTTP response status line: {status_line!r}")
+        return int(parts[1]), response
+
     def test_sensitive_paths_blocked_at_proxy_edge(self) -> None:
         before_count = len(_EchoUpstreamHandler.received_paths)
         blocked_paths = [
             "/wp-content/database/.ht.sqlite",
+            "//wp-content/database/.ht.sqlite",
+            "//wp-content/database/export",
+            "///wp-content/database/",
+            "/wp-content//database/secret",
             "/wp-content/database/",
             "/wp-content/database/backup.sqlite-wal",
             "/data.sqlite",
@@ -273,6 +296,9 @@ class TestLocalHttpsProxy(unittest.TestCase):
             "/.htaccess",
             "/subdir/.htpasswd",
             "/wp-config.php",
+            "//wp-config.php",
+            "///wp-config.php",
+            "/%2fwp-config.php",
             "/WP-CONFIG.PHP",
             "/wp-content/foo/../database/%2eht.sqlite",
         ]
@@ -285,6 +311,118 @@ class TestLocalHttpsProxy(unittest.TestCase):
             before_count,
             "Blocked paths must be rejected at the proxy edge without reaching upstream",
         )
+
+    def test_invalid_content_length_and_chunked_sizes_return_400(self) -> None:
+        before_count = len(_EchoUpstreamHandler.received_paths)
+        malformed_requests = [
+            (
+                "non-numeric Content-Length",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: abc\r\n"
+                b"Connection: close\r\n\r\n",
+            ),
+            (
+                "negative Content-Length",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: -5\r\n"
+                b"Connection: close\r\n\r\n",
+            ),
+            (
+                "empty Content-Length",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: \r\n"
+                b"Connection: close\r\n\r\n",
+            ),
+            (
+                "conflicting Content-Length",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: 4\r\n"
+                b"Content-Length: 8\r\n"
+                b"Connection: close\r\n\r\n"
+                b"test",
+            ),
+            (
+                "non-hex chunk size",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: close\r\n\r\n"
+                b"ZZZZ\r\nhello\r\n0\r\n\r\n",
+            ),
+            (
+                "negative chunk size",
+                b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: close\r\n\r\n"
+                b"-4\r\nhello\r\n0\r\n\r\n",
+            ),
+        ]
+        for label, raw_req in malformed_requests:
+            status, _ = self._raw_https_request(raw_req)
+            self.assertEqual(status, 400, f"Expected 400 for {label}, got {status}")
+
+        self.assertEqual(
+            len(_EchoUpstreamHandler.received_paths),
+            before_count,
+            "Malformed body framing requests must be rejected with 400 without reaching upstream",
+        )
+
+    def test_is_blocked_path_collapses_multiple_slashes_directly(self) -> None:
+        spec = importlib.util.spec_from_file_location("https_proxy_mod", PROXY_SCRIPT)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        for blocked in (
+            "//wp-content/database/.ht.sqlite",
+            "//wp-content/database/export",
+            "///wp-content///database/foo",
+            "/wp-content//database/secret",
+            "//wp-config.php",
+            "///wp-config.php?foo=bar",
+            "/%2fwp-config.php",
+            "/%2f%2fwp-content/database/x",
+            "/.htaccess",
+            "/backup.sqlite",
+        ):
+            self.assertTrue(
+                mod.is_blocked_path(blocked),
+                f"is_blocked_path({blocked!r}) must return True",
+            )
+
+        for allowed in (
+            "/",
+            "/shop/",
+            "/wp-json/webstore/v1/health",
+            "/wp-content/uploads/2026/coat.svg",
+        ):
+            self.assertFalse(
+                mod.is_blocked_path(allowed),
+                f"is_blocked_path({allowed!r}) must return False",
+            )
+
+    def test_valid_chunked_request_round_trip(self) -> None:
+        raw_req = (
+            b"POST /wp-json/webstore/v1/cart HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Transfer-Encoding: chunked\r\n"
+            b"Connection: close\r\n\r\n"
+            b"5\r\n{\"a\":\r\n"
+            b"2\r\n1}\r\n"
+            b"0\r\n\r\n"
+        )
+        status, raw_resp = self._raw_https_request(raw_req)
+        self.assertEqual(status, 200)
+        body_bytes = raw_resp.split(b"\r\n\r\n", 1)[1]
+        data = json.loads(body_bytes.decode("utf-8"))
+        self.assertEqual(json.loads(data["body"]), {"a": 1})
 
 
 def _validate_yaml_syntax(text: str) -> dict[str, object] | None:
@@ -349,6 +487,8 @@ class TestLocalHttpsStackConfig(unittest.TestCase):
         # Must define persistent volumes for database (.ht.sqlite) and uploads
         self.assertIn("/wp-content/database", content)
         self.assertIn("/wp-content/uploads", content)
+        # Must never bake sticky RESEED env into compose service (would re-reseed on container restart)
+        self.assertNotIn("RESEED", content, "docker-compose.local.yml must not set sticky RESEED env")
 
         if parsed is not None:
             services = parsed.get("services", {})
@@ -365,6 +505,10 @@ class TestLocalHttpsStackConfig(unittest.TestCase):
         self.assertIn("FROM php:8.3", dockerfile)
         self.assertIn("setup-local.sh", dockerfile)
         self.assertIn("wp-router.php", dockerfile)
+        # Must use selective COPY (never COPY . /app) so host .env/.local-wp/.git/.ht.sqlite never leak
+        self.assertNotRegex(dockerfile, r"(?m)^\s*COPY\s+\.\s+/app\b")
+        self.assertIn("COPY scripts/ /app/scripts/", dockerfile)
+        self.assertIn("COPY wp-content/ /app/wp-content/", dockerfile)
 
         caddyfile = CADDYFILE_LOCAL.read_text(encoding="utf-8")
         self.assertIn("8443", caddyfile)
@@ -372,9 +516,68 @@ class TestLocalHttpsStackConfig(unittest.TestCase):
         self.assertIn("X-Forwarded-Proto", caddyfile)
         self.assertIn("X-Forwarded-Host", caddyfile)
         self.assertIn("403", caddyfile)
-        self.assertIn("wp-content/database", caddyfile)
-        self.assertIn("sqlite", caddyfile)
-        self.assertIn("wp-config", caddyfile)
+        self.assertIn("^/+", caddyfile)
+
+        match = re.search(r"@blocked_paths\s+path_regexp\s+(\S+)", caddyfile)
+        self.assertIsNotNone(match, "Caddyfile.local must define @blocked_paths path_regexp")
+        blocked_re = re.compile(match.group(1))
+        for path in (
+            "/wp-content/database/.ht.sqlite",
+            "//wp-content/database/.ht.sqlite",
+            "//wp-content/database/export",
+            "/wp-content//database/secret",
+            "/wp-config.php",
+            "//wp-config.php",
+            "///WP-CONFIG.PHP",
+            "/.htaccess",
+            "/foo.sqlite",
+        ):
+            self.assertIsNotNone(
+                blocked_re.search(path),
+                f"Caddyfile.local @blocked_paths regex failed to block {path}",
+            )
+
+    def test_deploy_script_and_proxy_reject_invalid_ports_and_missing_values(self) -> None:
+        invalid_deploy_invocations = [
+            ["--port"],
+            ["--port", ""],
+            ["--port", "abc"],
+            ["--port", "80"],
+            ["--port", "1023"],
+            ["--port", "65536"],
+            ["--port", "-1"],
+            ["--port", "8443;echo_injected"],
+            ["--port", "--daemon"],
+            ["--backend-port"],
+            ["--backend-port", "443"],
+            ["--backend-port", "abc"],
+            ["--mode"],
+            ["--mode", "--daemon"],
+        ]
+        for args in invalid_deploy_invocations:
+            proc = subprocess.run(
+                [str(DEPLOY_SCRIPT), *args],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                2,
+                f"Expected exit code 2 for deploy-local-https.sh {args}, got {proc.returncode}\n"
+                f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+            )
+
+        for proxy_args in (["--port", "abc"], ["--port", "80"], ["--port", "70000"], ["--backend-port", "-1"]):
+            proc = subprocess.run(
+                [sys.executable, str(PROXY_SCRIPT), *proxy_args],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(
+                proc.returncode,
+                0,
+                f"Expected non-zero exit for https-proxy.py {proxy_args}",
+            )
 
 
 if __name__ == "__main__":

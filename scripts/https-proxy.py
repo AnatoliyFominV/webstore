@@ -44,9 +44,17 @@ BLOCKED_PATH_PATTERNS = (
 )
 
 
+class _BadRequestError(ValueError):
+    """Raised when an HTTP request has malformed framing headers or chunk sizes."""
+
+
 def is_blocked_path(raw_target: str) -> bool:
     """Return True if request target matches sensitive SQLite/config/dotfile paths."""
-    raw_path = urllib.parse.urlsplit(raw_target).path or "/"
+    if raw_target.startswith("/"):
+        raw_path = raw_target.split("?", 1)[0].split("#", 1)[0] or "/"
+    else:
+        raw_path = urllib.parse.urlsplit(raw_target).path or "/"
+
     decoded = raw_path
     for _ in range(2):
         unquoted = urllib.parse.unquote(decoded)
@@ -55,11 +63,13 @@ def is_blocked_path(raw_target: str) -> bool:
         decoded = unquoted
 
     decoded = decoded.replace("\\", "/")
-    normalized = posixpath.normpath(decoded)
+    collapsed = re.sub(r"/+", "/", decoded)
+    normalized = posixpath.normpath(collapsed)
+    normalized = re.sub(r"/+", "/", normalized)
     if not normalized.startswith("/"):
         normalized = "/" + normalized
 
-    candidates = (raw_path, decoded, normalized)
+    candidates = (raw_path, decoded, collapsed, normalized)
     for candidate in candidates:
         for pattern in BLOCKED_PATH_PATTERNS:
             if pattern.search(candidate):
@@ -152,20 +162,47 @@ class _ReverseProxyHandler(http.server.BaseHTTPRequestHandler):
                 line = self.rfile.readline().strip()
                 if not line:
                     break
-                chunk_size = int(line.split(b";", 1)[0], 16)
+                size_token = line.split(b";", 1)[0].strip()
+                if not size_token or not re.fullmatch(rb"[0-9A-Fa-f]+", size_token):
+                    raise _BadRequestError("Invalid chunk size")
+                try:
+                    chunk_size = int(size_token, 16)
+                except ValueError as exc:
+                    raise _BadRequestError("Invalid chunk size") from exc
+                if chunk_size < 0:
+                    raise _BadRequestError("Negative chunk size")
                 if chunk_size == 0:
                     while True:
                         trailer = self.rfile.readline()
                         if trailer in (b"", b"\r\n", b"\n"):
                             break
                     break
-                chunks.append(self.rfile.read(chunk_size))
-                self.rfile.read(2)  # trailing CRLF
+                data = self.rfile.read(chunk_size)
+                if len(data) < chunk_size:
+                    raise _BadRequestError("Truncated chunked body")
+                chunks.append(data)
+                crlf = self.rfile.read(2)  # trailing CRLF
+                if crlf not in (b"\r\n", b"\n"):
+                    raise _BadRequestError("Malformed chunk terminator")
             return b"".join(chunks)
 
-        content_length_raw = self.headers.get("Content-Length")
-        if content_length_raw is not None:
-            length = int(content_length_raw)
+        content_length_headers = self.headers.get_all("Content-Length")
+        if content_length_headers:
+            parsed_lengths: set[int] = set()
+            for raw_val in content_length_headers:
+                stripped = raw_val.strip()
+                if not re.fullmatch(r"[0-9]+", stripped):
+                    raise _BadRequestError("Invalid Content-Length")
+                try:
+                    length = int(stripped)
+                except ValueError as exc:
+                    raise _BadRequestError("Invalid Content-Length") from exc
+                if length < 0:
+                    raise _BadRequestError("Negative Content-Length")
+                parsed_lengths.add(length)
+            if len(parsed_lengths) != 1:
+                raise _BadRequestError("Conflicting Content-Length headers")
+            length = next(iter(parsed_lengths))
             return self.rfile.read(length) if length > 0 else b""
         return None
 
@@ -184,7 +221,11 @@ class _ReverseProxyHandler(http.server.BaseHTTPRequestHandler):
             self._send_simple_error(403, "403 Forbidden")
             return
 
-        body = self._read_request_body()
+        try:
+            body = self._read_request_body()
+        except _BadRequestError as exc:
+            self._send_simple_error(400, f"400 Bad Request: {exc}")
+            return
 
         connection_tokens = {
             tok.strip().lower()
@@ -293,6 +334,15 @@ class _ReverseProxyHandler(http.server.BaseHTTPRequestHandler):
     do_OPTIONS = _proxy
 
 
+def _parse_port(value: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError(f"Invalid port '{value}': must match ^[0-9]+$ in range 1024..65535")
+    port = int(value)
+    if port < 1024 or port > 65535:
+        raise argparse.ArgumentTypeError(f"Port {port} out of allowed range 1024..65535")
+    return port
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     repo_root = Path(__file__).resolve().parent.parent
     default_tls_dir = repo_root / ".local-wp" / "tls"
@@ -301,9 +351,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Stdlib Python 3 HTTPS reverse proxy for Atelier Webstore local staging."
     )
     parser.add_argument("--host", default="127.0.0.1", help="TLS listen host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8443, help="TLS listen port (default: 8443)")
+    parser.add_argument("--port", type=_parse_port, default=8443, help="TLS listen port (default: 8443)")
     parser.add_argument("--backend-host", default="127.0.0.1", help="Upstream PHP host (default: 127.0.0.1)")
-    parser.add_argument("--backend-port", type=int, default=8444, help="Upstream PHP port (default: 8444)")
+    parser.add_argument("--backend-port", type=_parse_port, default=8444, help="Upstream PHP port (default: 8444)")
     parser.add_argument("--tls-dir", type=Path, default=default_tls_dir, help="Directory for auto-generated TLS cert/key")
     parser.add_argument("--cert", type=Path, default=None, help="Explicit TLS certificate PEM path")
     parser.add_argument("--key", type=Path, default=None, help="Explicit TLS private key PEM path")
