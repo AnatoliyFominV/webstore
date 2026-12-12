@@ -1,0 +1,48 @@
+# Reproducible Local PC HTTPS stack (Caddy 2 TLS + WordPress/SQLite).
+# Binds non-conflicting localhost port 8443 (never 80, 443, 8080, or 8101-8104).
+# Usage: ./scripts/deploy-local-https.sh --mode docker --daemon
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.local
+      args:
+        LOCAL_HTTPS_PORT: "${LOCAL_HTTPS_PORT:-8443}"
+        BACKEND_PORT: "${LOCAL_BACKEND_PORT:-8444}"
+    environment:
+      BACKEND_PORT: "8444"
+      SITE_URL: "https://127.0.0.1:${LOCAL_HTTPS_PORT:-8443}"
+      WEBSTORE_TOCHKA_MODE: "${WEBSTORE_TOCHKA_MODE:-sandbox}"
+      WP_DEBUG: "${WP_DEBUG:-true}"
+    expose:
+      - "8444"
+    volumes:
+      - wp_database:/app/.local-wp/wordpress/wp-content/database
+      - wp_uploads:/app/.local-wp/wordpress/wp-content/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8444/wp-json/webstore/v1/health | grep -q '\"status\":\"ok\"'"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LOCAL_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ./docker/Caddyfile.local:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  wp_database:
+  wp_uploads:
+  caddy_data:
+  caddy_config:
