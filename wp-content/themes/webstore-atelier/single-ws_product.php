@@ -137,11 +137,18 @@ while (have_posts()) :
                 <div class="ws-pdp__gallery" data-ws-pdp-gallery>
                     <?php foreach ($gallery as $idx => $img_url) : ?>
                         <figure class="ws-pdp__figure">
-                            <img
-                                src="<?php echo esc_url((string) $img_url); ?>"
-                                alt="<?php echo esc_attr(sprintf('%s — %d', $title, $idx + 1)); ?>"
-                                <?php echo $idx === 0 ? 'fetchpriority="high"' : 'loading="lazy"'; ?>
+                            <button
+                                type="button"
+                                class="ws-pdp__zoom-btn"
+                                data-ws-lightbox-open
+                                aria-label="<?php esc_attr_e('Zoom garment photo', 'webstore-atelier'); ?>"
                             >
+                                <img
+                                    src="<?php echo esc_url((string) $img_url); ?>"
+                                    alt="<?php echo esc_attr(sprintf('%s — %d', $title, $idx + 1)); ?>"
+                                    <?php echo $idx === 0 ? 'data-ws-pdp-primary-img fetchpriority="high"' : 'loading="lazy"'; ?>
+                                >
+                            </button>
                         </figure>
                     <?php endforeach; ?>
                 </div>
@@ -254,6 +261,25 @@ while (have_posts()) :
                                 <?php echo ($default_variant === null || $initial_avail <= 0) ? esc_html__('Sold Out', 'webstore-atelier') : esc_html__('Add to Bag', 'webstore-atelier'); ?>
                             </button>
                             <p class="ws-pdp__feedback" data-ws-pdp-feedback role="status" aria-live="polite"></p>
+
+                            <form class="ws-restock-box" data-ws-restock-form <?php echo ($default_variant !== null && $initial_avail > 0) ? 'hidden' : ''; ?> novalidate>
+                                <p class="ws-restock-box__label"><?php esc_html_e('Notify When Restocked', 'webstore-atelier'); ?></p>
+                                <div class="ws-restock-box__row">
+                                    <label class="ws-sr-only" for="ws-restock-email"><?php esc_html_e('Email address', 'webstore-atelier'); ?></label>
+                                    <input
+                                        id="ws-restock-email"
+                                        type="email"
+                                        class="ws-restock-box__input"
+                                        placeholder="you@example.com"
+                                        required
+                                        data-ws-restock-email
+                                    >
+                                    <button type="submit" class="ws-btn ws-btn--outline" data-ws-restock-submit>
+                                        <?php esc_html_e('Notify Me', 'webstore-atelier'); ?>
+                                    </button>
+                                </div>
+                                <p class="ws-restock-box__feedback" data-ws-restock-feedback role="status" aria-live="polite"></p>
+                            </form>
                         </div>
 
                         <div class="ws-accordions">

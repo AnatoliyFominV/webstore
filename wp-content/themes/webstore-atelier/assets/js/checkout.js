@@ -30,6 +30,14 @@
     const promoApplyBtn = checkoutRoot.querySelector('[data-ws-promo-apply]');
     const promoRemoveBtn = checkoutRoot.querySelector('[data-ws-promo-remove]');
     const promoFeedback = checkoutRoot.querySelector('[data-ws-promo-feedback]');
+    const failedOrder = checkoutRoot.getAttribute('data-ws-failed-order') || '';
+    const failedToken = checkoutRoot.getAttribute('data-ws-failed-token') || '';
+    const recoveryCard = checkoutRoot.querySelector('[data-ws-recovery-card]');
+    const retryBtn = checkoutRoot.querySelector('[data-ws-retry-payment]');
+    const restoreBtn = checkoutRoot.querySelector('[data-ws-restore-cart]');
+    const recoveryFeedback = checkoutRoot.querySelector('[data-ws-recovery-feedback]');
+    const giftWrapCheckbox = checkoutRoot.querySelector('[data-ws-gift-wrap]');
+    const giftNoteWrap = checkoutRoot.querySelector('[data-ws-gift-note-wrap]');
 
     function getSelectedShippingMethod() {
       const checked = checkoutRoot.querySelector('input[name="shipping_method"]:checked');
@@ -58,9 +66,10 @@
 
     function renderSummary(cart) {
       const items = (cart && Array.isArray(cart.items)) ? cart.items : [];
+      const hasRecovery = Boolean(failedOrder && failedToken && recoveryCard && !recoveryCard.hidden);
       if (items.length === 0) {
         if (grid) grid.hidden = true;
-        if (emptyBox) emptyBox.hidden = false;
+        if (emptyBox) emptyBox.hidden = hasRecovery;
         return;
       }
 
@@ -119,7 +128,53 @@
       if (ev.target.name === 'payment_mode') {
         updateRadioCardStyles('payment_mode');
       }
+      if (ev.target === giftWrapCheckbox && giftNoteWrap) {
+        giftNoteWrap.hidden = !giftWrapCheckbox.checked;
+      }
     });
+
+    if (retryBtn && failedOrder && failedToken) {
+      retryBtn.addEventListener('click', async function () {
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Connecting to Tochka Bank…';
+        if (recoveryFeedback) recoveryFeedback.textContent = '';
+        try {
+          const res = await API.retryOrderPayment(failedOrder, failedToken);
+          const link = res && (res.payment_link || res.paymentLink);
+          if (link) {
+            window.location.assign(link);
+            return;
+          }
+          throw new Error('Could not retrieve payment link.');
+        } catch (err) {
+          if (recoveryFeedback) recoveryFeedback.textContent = err.message || 'Unable to retry payment.';
+          retryBtn.disabled = false;
+          retryBtn.textContent = 'Retry Payment via Tochka Bank';
+        }
+      });
+    }
+
+    if (restoreBtn && failedOrder && failedToken) {
+      restoreBtn.addEventListener('click', async function () {
+        restoreBtn.disabled = true;
+        restoreBtn.textContent = 'Restoring Bag…';
+        if (recoveryFeedback) recoveryFeedback.textContent = '';
+        try {
+          const restoredCart = await API.restoreOrderCart(failedOrder, failedToken);
+          if (recoveryCard) recoveryCard.hidden = true;
+          if (Cart && Cart.applyState) Cart.applyState(restoredCart);
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('payment_failed');
+          cleanUrl.searchParams.delete('order');
+          cleanUrl.searchParams.delete('token');
+          window.history.replaceState({}, '', cleanUrl.toString());
+        } catch (err) {
+          if (recoveryFeedback) recoveryFeedback.textContent = err.message || 'Unable to restore shopping bag.';
+          restoreBtn.disabled = false;
+          restoreBtn.textContent = 'Restore Bag & Edit Details';
+        }
+      });
+    }
 
     if (promoApplyBtn && promoInput) {
       promoApplyBtn.addEventListener('click', async function () {
@@ -216,6 +271,17 @@
           submitBtn.textContent = 'Connecting to Tochka Bank…';
         }
 
+        const noteParts = [];
+        if (fd.get('gift_wrapping')) {
+          const gn = String(fd.get('gift_note') || '').trim();
+          noteParts.push(gn ? 'Linen gift wrap: ' + gn : 'Complimentary linen gift wrapping');
+        }
+        if (fd.get('quiet_confirmation')) {
+          noteParts.push('Quiet confirmation (Email/SMS only)');
+        }
+        const rawNote = String(fd.get('customer_note') || '').trim();
+        if (rawNote) noteParts.push(rawNote);
+
         try {
           const payload = {
             customer_name: customerName,
@@ -228,7 +294,7 @@
               postal_code: String(fd.get('postal_code') || '').trim(),
               apartment: String(fd.get('apartment') || '').trim(),
             },
-            customer_note: String(fd.get('customer_note') || '').trim(),
+            customer_note: noteParts.join(' | '),
             payment_mode: paymentMode,
             payment_modes: [paymentMode],
           };

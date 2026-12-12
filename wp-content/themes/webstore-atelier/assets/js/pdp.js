@@ -23,6 +23,11 @@
   const colorLabelEl = pdpRoot.querySelector('[data-ws-selected-color]');
   const addBtn = pdpRoot.querySelector('[data-ws-add-to-bag]');
   const feedbackEl = pdpRoot.querySelector('[data-ws-pdp-feedback]');
+  const primaryImgEl = pdpRoot.querySelector('[data-ws-pdp-primary-img]');
+  const restockForm = pdpRoot.querySelector('[data-ws-restock-form]');
+  const restockEmail = pdpRoot.querySelector('[data-ws-restock-email]');
+  const restockSubmit = pdpRoot.querySelector('[data-ws-restock-submit]');
+  const restockFeedback = pdpRoot.querySelector('[data-ws-restock-feedback]');
   const colorBtns = Array.from(pdpRoot.querySelectorAll('[data-ws-color-btn]'));
   const sizeBtns = Array.from(pdpRoot.querySelectorAll('[data-ws-size-btn]'));
 
@@ -109,6 +114,18 @@
       addBtn.disabled = !active || avail <= 0;
       addBtn.textContent = (!active || avail <= 0) ? 'Sold Out' : 'Add to Bag';
     }
+    if (primaryImgEl && active && active.image) {
+      if (primaryImgEl.getAttribute('src') !== active.image) {
+        primaryImgEl.setAttribute('src', active.image);
+      }
+    }
+    if (restockForm) {
+      const isSoldOut = Boolean(active) && avail <= 0;
+      restockForm.hidden = !isSoldOut;
+      if (restockFeedback && !isSoldOut) {
+        restockFeedback.textContent = '';
+      }
+    }
   }
 
   colorBtns.forEach(function (btn) {
@@ -123,14 +140,82 @@
           selectedSize = String(fallback.size);
         }
       }
-      updateUI();
+      if (restockForm && restockEmail) {
+    restockForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const variantId = addBtn ? addBtn.getAttribute('data-ws-variant-id') : '';
+      const email = restockEmail.value.trim();
+      if (!variantId || !email) {
+        if (restockFeedback) {
+          restockFeedback.textContent = 'Please enter a valid email address.';
+          restockFeedback.classList.add('is-error');
+        }
+        return;
+      }
+      if (restockSubmit) restockSubmit.disabled = true;
+      if (restockFeedback) {
+        restockFeedback.textContent = '';
+        restockFeedback.classList.remove('is-error');
+      }
+      try {
+        const res = await API.subscribeRestock(variantId, email);
+        if (restockFeedback) {
+          restockFeedback.textContent = (res && res.message) || 'We will email you as soon as this piece returns.';
+        }
+        restockEmail.value = '';
+      } catch (err) {
+        if (restockFeedback) {
+          restockFeedback.textContent = err.message || 'Unable to register restock alert.';
+          restockFeedback.classList.add('is-error');
+        }
+      } finally {
+        if (restockSubmit) restockSubmit.disabled = false;
+      }
+    });
+  }
+
+  updateUI();
     });
   });
 
   sizeBtns.forEach(function (btn) {
     btn.addEventListener('click', function () {
       selectedSize = btn.getAttribute('data-ws-size-btn') || '';
-      updateUI();
+      if (restockForm && restockEmail) {
+    restockForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const variantId = addBtn ? addBtn.getAttribute('data-ws-variant-id') : '';
+      const email = restockEmail.value.trim();
+      if (!variantId || !email) {
+        if (restockFeedback) {
+          restockFeedback.textContent = 'Please enter a valid email address.';
+          restockFeedback.classList.add('is-error');
+        }
+        return;
+      }
+      if (restockSubmit) restockSubmit.disabled = true;
+      if (restockFeedback) {
+        restockFeedback.textContent = '';
+        restockFeedback.classList.remove('is-error');
+      }
+      try {
+        const res = await API.subscribeRestock(variantId, email);
+        if (restockFeedback) {
+          restockFeedback.textContent = (res && res.message) || 'We will email you as soon as this piece returns.';
+        }
+        restockEmail.value = '';
+      } catch (err) {
+        if (restockFeedback) {
+          restockFeedback.textContent = err.message || 'Unable to register restock alert.';
+          restockFeedback.classList.add('is-error');
+        }
+      } finally {
+        if (restockSubmit) restockSubmit.disabled = false;
+      }
+    });
+  }
+
+  updateUI();
     });
   });
 
@@ -152,6 +237,40 @@
       } finally {
         addBtn.disabled = false;
         addBtn.textContent = prevLabel;
+      }
+    });
+  }
+
+  if (restockForm && restockEmail) {
+    restockForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const variantId = addBtn ? addBtn.getAttribute('data-ws-variant-id') : '';
+      const email = restockEmail.value.trim();
+      if (!variantId || !email) {
+        if (restockFeedback) {
+          restockFeedback.textContent = 'Please enter a valid email address.';
+          restockFeedback.classList.add('is-error');
+        }
+        return;
+      }
+      if (restockSubmit) restockSubmit.disabled = true;
+      if (restockFeedback) {
+        restockFeedback.textContent = '';
+        restockFeedback.classList.remove('is-error');
+      }
+      try {
+        const res = await API.subscribeRestock(variantId, email);
+        if (restockFeedback) {
+          restockFeedback.textContent = (res && res.message) || 'We will email you as soon as this piece returns.';
+        }
+        restockEmail.value = '';
+      } catch (err) {
+        if (restockFeedback) {
+          restockFeedback.textContent = err.message || 'Unable to register restock alert.';
+          restockFeedback.classList.add('is-error');
+        }
+      } finally {
+        if (restockSubmit) restockSubmit.disabled = false;
       }
     });
   }

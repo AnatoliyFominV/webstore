@@ -61,6 +61,14 @@ $site_name = get_bloginfo('name') ?: 'ATELIER';
 <?php get_template_part('template-parts/size-guide-modal'); ?>
 <?php get_template_part('template-parts/quick-view-modal'); ?>
 
+<div class="ws-modal ws-lightbox" id="ws-lightbox-modal" hidden aria-hidden="true">
+    <div class="ws-modal__backdrop" data-ws-modal-close></div>
+    <div class="ws-modal__panel ws-lightbox__panel" role="dialog" aria-modal="true" aria-label="<?php esc_attr_e('Zoomed garment view', 'webstore-atelier'); ?>">
+        <button type="button" class="ws-close-btn ws-lightbox__close" aria-label="<?php esc_attr_e('Close zoom view', 'webstore-atelier'); ?>" data-ws-modal-close>&times;</button>
+        <img class="ws-lightbox__img" src="" alt="" data-ws-lightbox-img>
+    </div>
+</div>
+
 <?php wp_footer(); ?>
 </body>
 </html>
