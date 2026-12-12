@@ -223,6 +223,67 @@ $runner->test('Integer kopecks arithmetic avoids floating-point drift and serial
     ws_assert_same(0, $clamped);
 });
 
+$runner->test('Unified shipping rules and promo codes (ATELIER10, WELCOME1500) preserve kopeck parity', static function (): void {
+    $threshold = 1500000; // 15 000 ₽
+    $calcShipping = static function (int $subtotalKopecks, string $method) use ($threshold): int {
+        if ($subtotalKopecks <= 0) {
+            return 0;
+        }
+        return match ($method) {
+            'pickup' => 0,
+            'post' => $subtotalKopecks >= $threshold ? 0 : 39000,
+            default => $subtotalKopecks >= $threshold ? 0 : 50000,
+        };
+    };
+    $calcPromo = static function (int $subtotalKopecks, ?string $code): array {
+        if ($code === null || $code === '') {
+            return ['ok' => true, 'discount' => 0];
+        }
+        $norm = strtoupper(trim($code));
+        if ($norm === 'ATELIER10') {
+            return ['ok' => true, 'discount' => (int) round($subtotalKopecks * 0.10)];
+        }
+        if ($norm === 'WELCOME1500') {
+            if ($subtotalKopecks < 1000000) {
+                return ['ok' => false, 'code' => 'promo_min_not_met'];
+            }
+            return ['ok' => true, 'discount' => 150000];
+        }
+        return ['ok' => false, 'code' => 'invalid_promo'];
+    };
+
+    // < 15 000 ₽: courier = 500 ₽, post = 390 ₽, pickup = 0 ₽
+    ws_assert_same(50000, $calcShipping(1499900, 'courier'), 'Courier below 15 000 ₽');
+    ws_assert_same(39000, $calcShipping(1499900, 'post'), 'Post below 15 000 ₽');
+    ws_assert_same(0, $calcShipping(1499900, 'pickup'), 'Pickup always free');
+
+    // >= 15 000 ₽: courier = 0 ₽, post = 0 ₽, pickup = 0 ₽
+    ws_assert_same(0, $calcShipping(1500000, 'courier'), 'Courier at 15 000 ₽ threshold');
+    ws_assert_same(0, $calcShipping(1740000, 'courier'), 'Courier at 17 400 ₽ (Sprint 1 regression case)');
+    ws_assert_same(0, $calcShipping(1500000, 'post'), 'Post at 15 000 ₽ threshold');
+
+    // ATELIER10: 10% off 17 400 ₽ = 1 740 ₽ -> net 15 660 ₽ + 0 ₽ courier = 15 660 ₽
+    $p1 = $calcPromo(1740000, 'atelier10');
+    ws_assert_true($p1['ok']);
+    ws_assert_same(174000, $p1['discount']);
+    ws_assert_same(1566000, max(0, 1740000 - $p1['discount'] + $calcShipping(1740000, 'courier')));
+
+    // WELCOME1500: rejected below 10 000 ₽, accepted at/above 10 000 ₽
+    $p2 = $calcPromo(890000, 'WELCOME1500');
+    ws_assert_false($p2['ok']);
+    ws_assert_same('promo_min_not_met', $p2['code']);
+
+    $p3 = $calcPromo(1200000, 'WELCOME1500');
+    ws_assert_true($p3['ok']);
+    ws_assert_same(150000, $p3['discount']);
+    ws_assert_same(1100000, max(0, 1200000 - $p3['discount'] + $calcShipping(1200000, 'courier')));
+
+    // Invalid code rejected
+    $p4 = $calcPromo(1500000, 'NOTACODE');
+    ws_assert_false($p4['ok']);
+    ws_assert_same('invalid_promo', $p4['code']);
+});
+
 // ---------------------------------------------------------------------------
 // 4. Cart Operations & Constraints
 // ---------------------------------------------------------------------------
@@ -456,6 +517,115 @@ if (is_string($liveUrl) && $liveUrl !== '') {
         ws_assert_same(200, $ordResp['status'], 'GET /orders/{order_number}?token=... status');
         $ordData = json_decode($ordResp['body'], true, 512, JSON_THROW_ON_ERROR);
         ws_assert_same($order['order_number'], $ordData['order_number'] ?? null);
+    });
+
+    $runner->test("Live API: Shipping threshold (<15k vs >=15k, pickup) & Promo (ATELIER10) exact kopeck parity", static function () use ($baseUrl): void {
+        $prodResp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/products?per_page=50");
+        ws_assert_same(200, $prodResp['status'], 'GET /products HTTP status');
+        $catalog = json_decode($prodResp['body'], true, 512, JSON_THROW_ON_ERROR);
+
+        $under15k = null;
+        $over15k = null;
+        foreach (($catalog['items'] ?? []) as $item) {
+            foreach (($item['variants'] ?? []) as $v) {
+                $avail = (int) ($v['available_qty'] ?? ((int) ($v['stock_qty'] ?? 0) - (int) ($v['reserved_qty'] ?? 0)));
+                $price = (int) ($v['price_kopecks'] ?? 0);
+                if ($avail >= 2 && $price > 0 && $price < 1500000 && $under15k === null) {
+                    $under15k = $v;
+                }
+                if ($avail >= 1 && $price >= 1500000 && $over15k === null) {
+                    $over15k = $v;
+                }
+            }
+        }
+        ws_assert_true($under15k !== null, 'Catalog must contain an in-stock variant priced < 15 000 ₽');
+        ws_assert_true($over15k !== null, 'Catalog must contain an in-stock variant priced >= 15 000 ₽');
+
+        // 1) Cart below 15 000 ₽: courier = 50000, post = 39000, pickup = 0
+        $addLow = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/items",
+            json_encode(['variant_id' => (int) $under15k['id'], 'quantity' => 1], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true($addLow['status'] >= 200 && $addLow['status'] < 300, 'Add low-price item');
+        $lowCart = json_decode($addLow['body'], true, 512, JSON_THROW_ON_ERROR);
+        $lowToken = (string) ($lowCart['cart_token'] ?? '');
+        ws_assert_true($lowToken !== '', 'Low cart token');
+
+        $cCourier = json_decode(ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/cart?shipping_method=courier", null, ['X-WS-Cart-Token' => $lowToken])['body'], true, 512, JSON_THROW_ON_ERROR);
+        $cPost    = json_decode(ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/cart?shipping_method=post", null, ['X-WS-Cart-Token' => $lowToken])['body'], true, 512, JSON_THROW_ON_ERROR);
+        $cPickup  = json_decode(ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/cart?shipping_method=pickup", null, ['X-WS-Cart-Token' => $lowToken])['body'], true, 512, JSON_THROW_ON_ERROR);
+
+        ws_assert_same(50000, (int) ($cCourier['shipping_kopecks'] ?? -1), 'Courier shipping < 15k must be 50000 kopecks');
+        ws_assert_same(39000, (int) ($cPost['shipping_kopecks'] ?? -1), 'Post shipping < 15k must be 39000 kopecks');
+        ws_assert_same(0, (int) ($cPickup['shipping_kopecks'] ?? -1), 'Pickup shipping must be 0 kopecks');
+        ws_assert_same(1500000, (int) ($cCourier['free_shipping_threshold_kopecks'] ?? -1), 'Free shipping threshold must be 1500000');
+
+        // 2) Cart >= 15 000 ₽: courier = 0, invalid promo -> 400, ATELIER10 -> exact 10%, checkout parity
+        $addHigh = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/items",
+            json_encode(['variant_id' => (int) $over15k['id'], 'quantity' => 1], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        $highCart = json_decode($addHigh['body'], true, 512, JSON_THROW_ON_ERROR);
+        $highToken = (string) ($highCart['cart_token'] ?? '');
+
+        $hCourier = json_decode(ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/cart?shipping_method=courier", null, ['X-WS-Cart-Token' => $highToken])['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same(0, (int) ($hCourier['shipping_kopecks'] ?? -1), 'Courier shipping >= 15k must be 0 kopecks');
+
+        // Invalid promo must return 400
+        $badPromo = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/promo",
+            json_encode(['code' => 'INVALID999', 'shipping_method' => 'courier'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $highToken]
+        );
+        ws_assert_same(400, $badPromo['status'], 'Invalid promo must return HTTP 400');
+
+        // Apply ATELIER10
+        $okPromo = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/cart/promo",
+            json_encode(['code' => 'ATELIER10', 'shipping_method' => 'courier'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $highToken]
+        );
+        ws_assert_same(200, $okPromo['status'], "POST /cart/promo ATELIER10 returned HTTP {$okPromo['status']}: {$okPromo['body']}");
+        $promoCart = json_decode($okPromo['body'], true, 512, JSON_THROW_ON_ERROR);
+        $expectedDiscount = (int) round(((int) $promoCart['subtotal_kopecks']) * 0.10);
+        ws_assert_same('ATELIER10', $promoCart['promo_code'] ?? null, 'Cart promo_code');
+        ws_assert_same($expectedDiscount, (int) ($promoCart['discount_kopecks'] ?? -1), 'ATELIER10 discount_kopecks');
+
+        // Checkout with promo applied -> exact kopeck parity with cart preview
+        $chkPromoResp = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/checkout",
+            json_encode([
+                'customer_name' => 'Promo Parity QA',
+                'customer_email' => 'promo@webstore.local',
+                'customer_phone' => '+79991112244',
+                'shipping_method' => 'courier',
+                'shipping_address' => ['city' => 'Moscow', 'street' => 'Petrovka 18', 'postal_code' => '107031'],
+                'payment_modes' => ['card'],
+            ], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $highToken]
+        );
+        ws_assert_true(in_array($chkPromoResp['status'], [200, 201], true), "Promo checkout HTTP {$chkPromoResp['status']}: {$chkPromoResp['body']}");
+        $promoOrder = json_decode($chkPromoResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same((int) $promoCart['total_kopecks'], (int) ($promoOrder['total_kopecks'] ?? -1), 'Checkout total_kopecks must equal Cart total_kopecks');
+
+        $ordLookup = ws_http_request(
+            'GET',
+            "{$baseUrl}/wp-json/webstore/v1/orders/" . rawurlencode((string) $promoOrder['order_number'])
+                . '?token=' . rawurlencode((string) $promoOrder['access_token'])
+        );
+        ws_assert_same(200, $ordLookup['status']);
+        $ordFull = json_decode($ordLookup['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same((int) $promoCart['subtotal_kopecks'], (int) ($ordFull['subtotal_kopecks'] ?? -1), 'Order subtotal parity');
+        ws_assert_same((int) $promoCart['discount_kopecks'], (int) ($ordFull['discount_kopecks'] ?? -1), 'Order discount parity');
+        ws_assert_same((int) $promoCart['shipping_kopecks'], (int) ($ordFull['shipping_kopecks'] ?? -1), 'Order shipping parity');
+        ws_assert_same((int) $promoCart['total_kopecks'], (int) ($ordFull['total_kopecks'] ?? -1), 'Order total parity');
     });
 }
 
