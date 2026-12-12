@@ -5,55 +5,50 @@
 
 ---
 
-## Sprint 3 — Payment Failure Recovery, Reservation Expiry & Refunds, Color-Synced 3-Plate PDP, Restock Alerts & Mobile `/client-service/` Fix (Active)
+## Sprint 4 — Bilingual RU/EN Storefront, Self-Service Order Lookup, SEO JSON-LD & OpenGraph, Newsletter DB, 3-Plate Colorway Sync & Lightbox/Receipt Polish (Active)
 
 ### Goal
-Close the remaining real-world operational & visual gaps surfaced in the Sprint 2 live audit: fix the stranded empty-bag state after a cancelled/failed Tochka payment (`1-click Retry Payment` + `Restore Bag`), add stock reservation expiry WP-Cron + WP-Admin Tochka Refund, fix the broken `390x844` mobile layout on `/client-service/`, upgrade PDP to a symmetric 3-plate gallery with click-to-zoom lightbox + live color-swatch studio plate swapping + sold-out Back-in-Stock alerts, and polish Quick View swatches, search input chrome, and boutique gift-wrap checkout options.
+Elevate Atelier Webstore from a polished English boutique MVP into a flagship Russian/English luxury storefront ready for organic search, social sharing, and post-purchase customer self-service: ship a whisper-quiet `RU / EN` language switcher (leveraging Cyrillic `Cormorant SC` & `Cormorant Garamond`), add a self-service `/track-order/` lookup page + SQLite newsletter subscribers endpoint, surface gift-wrap & quiet-confirmation preferences on `/order-confirmation/`, emit complete `Product`/`Offer`/`BreadcrumbList`/`WebSite` JSON-LD + OpenGraph meta tags, sync all 3 PDP plates per colorway, and fix the empty lightbox `src=""` + add `‹`/`›` multi-plate lightbox navigation & WCAG AA modal focus management.
 
 ### Tickets
-- **S3-1 (`back-dev` — P0 Failed-Payment Recovery, Reservation Expiry Cron & Tochka Refund):**
-  - Append `&token={access_token}` to Tochka `failRedirectUrl` and expose:
-    1. `POST /wp-json/webstore/v1/orders/{order_number}/retry-payment` (`{token, payment_mode?}`) -> returns/creates active Tochka `payment_link` for `awaiting_payment` orders.
-    2. `POST /wp-json/webstore/v1/orders/{order_number}/restore-cart` (`{token}`) -> cancels the unpaid order (releasing `reserved_qty` atomically) and restores all items + `promo_code` back into the shopper's active cart.
-  - Implement `WS_Orders::expire_stale_reservations(int $ttl_minutes = 30)` wired to WP-Cron (`webstore_cron_maintenance`) so abandoned unpaid orders release `reserved_qty` automatically.
-  - Add Tochka fallback status check (`GET /payments/{operationId}` + sandbox equivalent) and **WP-Admin Order detail 1-click "Refund via Tochka Bank"** action (nonce + `manage_options` guarded; calls `POST /payments/{operationId}/refund` / sandbox refund, records `api_refund` in `wp_ws_payment_events`, marks order `refunded`, and restores `stock_qty`).
-- **S3-2 (`back-dev` — P1 Per-Colorway Studio SVGs, 3rd Tailoring Detail Plate & Back-in-Stock Alerts):**
-  - Generate per-colorway wooden-hanger SVGs for multi-color products (`Brushed Cashmere Scarf` Charcoal/Oat, `Cashmere Crewneck Sweater` Oat/Charcoal, `Raw Silk Slip Dress` Bone/Sage) and expose `image` per variant/color in REST & SSR helpers so selecting a color swatch swaps the studio plate live.
-  - Generate a **3rd gallery plate** per product (atelier construction / collar & hem tailoring detail) so the 2-up secondary PDP row is completely symmetric with zero blank half-row hole.
-  - Seed 1–2 realistic sold-out size variants (`stock_qty = 0`, e.g. `Oat Linen Trench Coat` `L` or `XL`, `Raw Silk Slip Dress` `Sage / M`) while keeping default variants stocked, and create `wp_ws_restock_alerts` + `POST /wp-json/webstore/v1/restock-alerts` (`{variant_id, email}`, idempotent `UNIQUE(variant_id, email)`).
-- **S3-3 (`front-dev` — P0 Mobile `/client-service/` Responsive Fix, Warm-Stone `/about/` & Failed-Payment Recovery UX):**
-  - **P0 Mobile Fix:** Collapse `/client-service/` 2-column grid to `1fr` at `<= 900px` with compact top section jump links and `24px 20px` sheet padding so `390x844` has zero horizontal overflow (`scrollWidth === innerWidth`) and zero clipped words. Frame `/about/` inside the matching `#F4F4F2` warm-stone sheet for 1:1 two-surface harmony.
-  - **Failed-Payment Recovery UI:** On `/checkout/?payment_failed=1&order=...&token=...`, render a calm recovery card showing the unpaid order summary with **`RETRY PAYMENT VIA TOCHKA BANK`** (`/retry-payment`) and **`RESTORE BAG & EDIT DETAILS`** (`/restore-cart` -> re-renders populated checkout form immediately).
-  - Add Makie-inspired tactile checkout option cards: `Complimentary Linen Gift Wrapping` (reveals optional handwritten gift note input) and `Quiet Confirmation (No Phone Call — Email/SMS Only)`, surfaced cleanly in order notes & confirmation receipt.
-- **S3-4 (`front-dev` — P1 Balanced 3-Plate PDP + Zoom Lightbox, Color-Swatch Image Swap, Restock UI & Micro-Polish):**
-  - Render symmetric 3-plate PDP gallery (full-width `2:3` hero hanger plate + balanced 2-up macro weave & tailoring detail plates; never leave an orphan half-row void even on 2-image items) + click-to-open full-screen **Fabric Zoom Lightbox**.
-  - Dynamically swap PDP & Quick View studio plate when switching color swatches; style sold-out sizes with muted strikethrough and swap `ADD TO BAG` into an inline **`NOTIFY WHEN RESTOCKED`** email capture (`POST /restock-alerts`) when a sold-out variant is chosen.
-  - Micro-polish: hide Chromium's bright blue native search clear `✕` (`::-webkit-search-cancel-button`), use a `15px` `1px`-stroke magnifying glass SVG icon for mobile header Search (`<= 767px`), and replace Quick View's `<select>` with square color swatches + size tiles matching PDP.
-- **S3-5 (`tester` — Sprint 3 Lifecycle, Recovery, Refund, Restock & Mobile Overflow Suite):**
-  - Add PHP + Playwright tests for `retry-payment`, `restore-cart` (`reserved_qty` release + cart restoration), `expire_stale_reservations`, Tochka refund flow, `restock-alerts` idempotency, PDP color-swatch image swap, and `scrollWidth <= innerWidth` across ALL pages (including `/client-service/` & `/about/`) at `390x844`.
-- **S3-6 (`pr-reviewer`, `designer`, `ceo` — Merge, `--reseed`, Vision Re-Audit & Sprint 4 Launch):**
-  - `pr-reviewer`: Commit Sprint 3 board update, merge Sprint 2/3 PRs, re-run `./scripts/setup-local.sh --no-server --port 8081 --reseed`.
-  - `designer`: Side-by-side vision re-audit verifying mobile `/client-service/`, symmetric 3-plate PDP + lightbox, color-swatch swaps, Quick View swatches, and clean monochrome search bar.
-  - `ceo`: Full desktop + mobile vision & customer-journey audit of Sprint 3 -> grade & launch **Sprint 4**.
+- **S4-1 (`back-dev` — P0 Order Lookup API, Newsletter Subscribers SQLite Table & 3-Plate Per-Colorway Gallery):**
+  - **Self-Service Order Lookup (`POST /wp-json/webstore/v1/orders/lookup`):** Accepts `{order_number, email}`, performs case-insensitive email match + timing-safe validation against `wp_ws_orders`, and returns full sanitized order status payload (including `order_url` with token and `tochka_payment_link` / retry capability if `awaiting_payment`), or `404` (`order_not_found`) without leaking whether the order number exists. Seed `/track-order` WordPress page in `scripts/bootstrap-wp.php`.
+  - **Real SQLite Mailing List (`wp_ws_subscribers` + `POST /wp-json/webstore/v1/newsletter`):** Bump `WS_Schema::DB_VERSION` to `1.2.0`, create `wp_ws_subscribers` (`id`, `email UNIQUE`, `locale`, `created_at`), and handle idempotent email subscriptions (`201 {ok: true, already_subscribed: bool, message}`) replacing the dummy inline `onsubmit` stub.
+  - **Full 3-Plate Per-Colorway SVGs (`colors[].gallery`):** Generate per-colorway macro weave (`-detail`) and tailoring/collar (`-tailoring`) SVGs alongside `-front` in `scripts/bootstrap-wp.php` and expose `gallery: [front, detail, tailoring]` on every `colors[]` entry so switching `Ecru -> Charcoal` or `Bone -> Sage` updates ALL 3 PDP plates harmoniously.
+- **S4-2 (`front-dev` — P0 Receipt Gift-Note Display, `/track-order/` Page, Real Footer Newsletter & Empty Lightbox `src` Fix):**
+  - **Order Confirmation Preferences Row:** Render `customer_note` (Gift Wrapping, Gift Card Message, Quiet Confirmation, and delivery instructions) cleanly on `/order-confirmation/` (both SSR and JS hydration) so shoppers see written confirmation of their gift ribbon & no-call request.
+  - **Self-Service `/track-order/` (`page-track-order.php`):** Warm-stone `#F4F4F2` lookup sheet (`Order Number` e.g. `WS-2026-00040` + `Email`) displaying live order status badge, itemized summary, delivery address, notes, and 1-click **`Pay Now via Tochka Bank`** if `awaiting_payment`. Link `Track Order` in Footer, `/client-service/`, `/order-confirmation/`, and Mobile Menu Drawer (also add `Client Service` to Mobile Menu Drawer).
+  - **Wire Footer Newsletter to `POST /wp-json/webstore/v1/newsletter`** with clean accessible inline confirmation/error feedback.
+  - **Fix Empty `<img class="ws-lightbox__img" src="">` (`footer.php`):** Do NOT render empty `src=""` on initial page load (use `data:image/gif;base64,R0lGODlhAQABAAAAACw=` or set `src` dynamically on open) + add **`‹` / `›` Prev/Next buttons, `1 / 3` plate counter, and `ArrowLeft`/`ArrowRight` keyboard navigation** inside the Fabric Zoom Lightbox + update all 3 PDP plates when switching color swatches (`colors[].gallery`) + mute Restock email placeholder to `#9A9994`.
+- **S4-3 (`front-dev` — P1 Bilingual `RU / EN` Boutique Language Switcher, SEO JSON-LD/OpenGraph & WCAG AA Focus Polish):**
+  - **Whisper-Quiet `RU | EN` Toggle:** Add a subtle `RU / EN` toggle in Header & Mobile Menu Drawer (`?lang=ru|en` persisted in `ws_lang` cookie) translating storefront UI chrome, nav (`МАГАЗИН`, `ЖЕНСКОЕ`, `МУЖСКОЕ`, `АКСЕССУАРЫ`, `ЛУКБУК`, `О БРЕНДЕ`, `ПОИСК`, `КОРЗИНА`), Shop filters, PDP (`ДОБАВИТЬ В КОРЗИНУ`, `ТАБЛИЦА РАЗМЕРОВ`, `В НАЛИЧИИ`), Cart Drawer, Checkout (`ОФОРМЛЕНИЕ ЗАКАЗА`, `ОПЛАТИТЬ ЧЕРЕЗ ТОЧКА БАНК`), Order Confirmation, and Track Order into refined literary Russian using our Cyrillic `Cormorant SC` + `Cormorant Garamond` typography.
+  - **SEO & Social Sharing Metadata (`inc/seo.php` hooked to `wp_head`):** Output clean `<meta name="description">`, canonical URL, OpenGraph (`og:type`, `og:title`, `og:description`, `og:url`, `og:image`, plus `product:price:amount` & `product:price:currency` = `RUB` on PDPs), and valid `application/ld+json` (`WebSite` + `Organization` on Home; `Product` with `AggregateOffer`/`Offer` in `RUB` + `InStock`/`OutOfStock` availability + `BreadcrumbList` on PDPs).
+  - **WCAG 2.1 AA Focus & Modal Hygiene:** Ensure crisp `:focus-visible` `1px solid #4D4D4D` keyboard outlines across all buttons/swatches/links and return focus cleanly when closing modals/drawers.
+- **S4-4 (`tester` — Sprint 4 SEO, Localization, Order Lookup, Newsletter & Lightbox E2E Suite):**
+  - Expand PHP + Playwright tests to verify: `POST /orders/lookup` (valid match -> 200, wrong email -> 404), `POST /newsletter` SQLite persistence & idempotency, `colors[].gallery` 3-plate colorway swap, `/order-confirmation/` displays Gift Wrap / `customer_note`, `/track-order/` E2E lookup flow, `RU / EN` language switch rendering Cyrillic UI cleanly with zero overflow (`1440x900` & `390x844`), valid JSON-LD `Product`/`Offer` + OpenGraph tags on PDP, and zero `img[src=""]` across DOM.
+- **S4-5 (`pr-reviewer`, `designer`, `ceo` — Merge, `--reseed`, Vision Re-Audit & Sprint 5 Launch):**
+  - `pr-reviewer`: Commit Sprint 4 board update, merge PR #10 & Sprint 4 PRs, re-run `./scripts/setup-local.sh --no-server --port 8081 --reseed`.
+  - `designer`: Side-by-side vision audit of Cyrillic `RU` typography proportion/tracking, `/track-order/` warm-stone sheet, multi-plate lightbox controls, and 3-plate colorway harmony.
+  - `ceo`: Full desktop + mobile vision & customer-journey audit (in both `RU` and `EN`!) -> grade Sprint 4 & launch **Sprint 5**.
+
+---
+
+## Sprint 3 — Payment Failure Recovery, Reservation Expiry & Refunds, Color-Synced 3-Plate PDP, Restock Alerts & Mobile `/client-service/` Fix (Completed — CEO Grade: A)
+
+### CEO Audit Summary (`http://127.0.0.1:8081`, commit `97e1de7`)
+- **Major Wins:** 32/32 PHP tests + 11/11 Playwright E2E tests ALL GREEN; failed Tochka payment recovery card (`Retry Payment` + `Restore Bag & Edit Details` releasing `reserved_qty` & restoring `ATELIER10` promo) verified live end-to-end; `expire_stale_reservations(30)` cron + WP-Admin Tochka Refund landed; mobile `390x844` overflow fixed across all 7 routes (`scrollWidth === 390` everywhere including `/client-service/`); symmetric 3-plate PDP gallery (hanger + weave + collar tailoring) + Fabric Zoom Lightbox + live colorway hanger swap + sold-out Back-in-Stock alert (`wp_ws_restock_alerts`) + Quick View square swatches + monochrome search chrome.
+- **Gaps Promoted to Sprint 4:** Gift-wrap & quiet-confirmation notes aren't displayed on `/order-confirmation/` receipt yet; zero JSON-LD structured data / OpenGraph meta tags (`jsonLdCount: 0`, `ogTitle: null`); hidden lightbox `<img src="">` on every page + secondary PDP plates don't swap color on swatch change + lightbox lacks `‹`/`›` navigation; footer mailing list is a client-only stub; shoppers need self-service `/track-order/` lookup and bilingual `RU / EN` storefront toggle.
 
 ---
 
 ## Sprint 2 — Pricing & Trust Integrity, Studio Hanger Artwork, Discovery UX & Mobile Polish (Completed — CEO Grade: A-)
-
-### CEO Audit Summary (`http://127.0.0.1:8081`, commit `2670cff`)
-- **Major Wins:** Kopeck-exact parity verified live across Checkout (`8 510 ₽` & `14 310 ₽` with `ATELIER10`) <-> Tochka Sandbox <-> 54-FZ receipt <-> itemized Order Confirmation; borderless Makie wooden-hanger studio garment plates + macro textile-weave plates; uncropped above-the-fold `2:3` PDP + 4-card related backfill; Header Live Search, Shop Quick View modal, Cart Drawer free-shipping progress bar, interactive Shop-the-Look `/lookbook/`, desktop 2-col warm-stone `/client-service/`, and mobile home/drawer/shop fixes.
-- **Gaps Promoted to Sprint 3:** Cancelled/failed Tochka payment returns to `/checkout/?payment_failed=1` with an empty bag (`WS_Cart::clear_cart` ran on order creation without retry/restore-cart actions or reservation TTL expiry); `/client-service/` 2-col grid overflows horizontally on `390x844` mobile; PDP 2nd gallery plate leaves a half-row blank hole & color swatches don't swap studio plate color yet; native blue `✕` in Chromium search input.
-
----
+- Unified Checkout <-> Tochka <-> 54-FZ <-> Confirmation kopeck math (`ATELIER10`/`WELCOME1500` + `15 000 ₽` threshold), borderless wooden-hanger studio SVGs, uncropped `2:3` PDP, Header Live Search, Shop Quick View, Cart free-shipping bar, Shop-the-Look `/lookbook/`, and 2-col `/client-service/`.
 
 ## Sprint 1 — Foundation, MVP Storefront & Tochka Sandbox Checkout (Completed — CEO Grade: B+)
-
-### CEO Audit Summary (`http://127.0.0.1:8081`, commit `0fbcf0b`)
-- **Wins:** Pure `#FFFFFF` + `#F4F4F2` warm-stone palette, Cormorant/Inter typography, SQLite WAL engine (`11/11` core tests), Tochka RS256 JWT webhook & sandbox (`13/13` webhook tests), Playwright E2E Card + SBP + Mobile (`7/7` pass), zero JS console/page errors.
-- **Key Gaps Resolved in Sprint 2:** Checkout vs Tochka `500 ₽` shipping mismatch, footer `CLIENT SERVICE` link, empty checkout collision, CAD/graph-paper SVGs, PDP `3:4` hem cropping, and mobile home/drawer layout bugs.
+- WordPress 6.7 + SQLite WAL engine, `webstore-core`, `webstore-tochka-pay` RS256 JWT webhook & sandbox simulator, and `webstore-atelier` theme MVP.
 
 ---
 
 ## Backlog Seeds for Upcoming Sprints (CEO to Prioritize & Expand)
-- **Sprint 4:** SEO & Discoverability (`Product` / `Offer` / `BreadcrumbList` JSON-LD, OpenGraph/Twitter meta, `/wp-sitemap.xml` / custom sitemap), WCAG 2.1 AA accessibility hardening (`:focus-visible` keyboard rings, modal focus trap, screen-reader `aria-live`), performance (`<1.2s` LCP, caching headers), and bilingual **RU / EN** boutique language switcher (Cyrillic interface + Russian ruble merchandising polish).
-- **Sprint 5+:** Customer order lookup page (`/track-order/` by order number + email/phone), saved Wishlist drawer, Editorial Journal / Stories CPT, transactional HTML/plain-text order confirmation emails (logged & previewable locally), and production backup/deploy verification.
+- **Sprint 5:** Saved Wishlist (`heart` / `Save Piece` drawer persisted via cookie/localStorage + REST batch hydration), Editorial Journal / Atelier Stories (`/journal/` CMS stories linking featured garments), Makie-style desktop `#F4F4F2` hover sub-menu curtain (`Women` / `Men` / `Accessories` category & material shortcuts), and transactional order confirmation email outbox preview (`/wp-json/webstore/v1/orders/{num}/receipt-preview` / printable 54-FZ receipt view).
+- **Sprint 6+:** SQLite FTS5 instant search index, customer account magic-link order history, automated hot-backup health reporting, and production deployment bundle rehearsal.
