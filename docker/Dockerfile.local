@@ -1,0 +1,26 @@
+# Local PC HTTPS WordPress + SQLite backend container (paired with Caddy 2 TLS proxy).
+FROM php:8.3-cli-alpine
+
+RUN apk add --no-cache bash curl unzip libzip-dev sqlite \
+ && docker-php-ext-install zip
+
+ARG LOCAL_HTTPS_PORT=8443
+ARG BACKEND_PORT=8444
+
+ENV BACKEND_PORT=${BACKEND_PORT} \
+    SITE_URL=https://127.0.0.1:${LOCAL_HTTPS_PORT} \
+    WEBSTORE_TOCHKA_MODE=sandbox \
+    WP_DEBUG=true \
+    RESEED=0
+
+WORKDIR /app
+COPY . /app
+
+RUN rm -rf /app/.local-wp \
+ && chmod +x scripts/*.sh scripts/https-proxy.py \
+ && HOST=0.0.0.0 SITE_URL="https://127.0.0.1:${LOCAL_HTTPS_PORT}" \
+    ./scripts/setup-local.sh --no-server --port "${BACKEND_PORT}"
+
+EXPOSE 8444
+
+CMD ["bash", "-c", "set -euo pipefail; WP_DIR=/app/.local-wp/wordpress; mkdir -p \"$WP_DIR/wp-content/database\" \"$WP_DIR/wp-content/uploads\"; if [ \"${RESEED:-0}\" = \"1\" ]; then php /app/scripts/bootstrap-wp.php \"$WP_DIR\" --reseed; else php /app/scripts/bootstrap-wp.php \"$WP_DIR\"; fi; exec php -S \"0.0.0.0:${BACKEND_PORT:-8444}\" -t \"$WP_DIR\" /app/scripts/wp-router.php"]
