@@ -37,15 +37,15 @@ jobs:
             echo "No PHP files yet — skipping lint."
           fi
 
-      - name: Run webstore PHP test suite
+      - name: Run webstore PHP & infrastructure test suites
         env:
           WEBSTORE_TOCHKA_MODE: sandbox
         run: |
-          chmod +x scripts/run-tests.sh
+          chmod +x scripts/run-tests.sh scripts/deploy-local-https.sh scripts/vps-bootstrap.sh
           ./scripts/run-tests.sh
 
   playwright-e2e:
-    name: Playwright Storefront & Tochka Checkout E2E
+    name: Playwright Storefront, HTTPS & Tochka Checkout E2E
     needs: php-lint-and-tests
     runs-on: ubuntu-latest
     steps:
@@ -69,27 +69,28 @@ jobs:
           python3 -m pip install --upgrade pip playwright
           python3 -m playwright install --with-deps chromium
 
-      - name: Bootstrap SQLite Storefront & Run E2E Suite
+      - name: Bootstrap Local HTTPS Storefront & Run E2E Suite
         env:
           WEBSTORE_TOCHKA_MODE: sandbox
-          SITE_URL: http://127.0.0.1:8080
+          SITE_URL: https://127.0.0.1:8443
         run: |
-          chmod +x scripts/setup-local.sh scripts/run-tests.sh
-          ./scripts/setup-local.sh --no-server --port 8080 --reseed
-          php -S 127.0.0.1:8080 -t .local-wp/wordpress scripts/wp-router.php >/tmp/wp-e2e.log 2>&1 &
-          SERVER_PID=$!
-          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
-          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/wp-json/webstore/v1/health | grep -q '"status":"ok"'
-          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url http://127.0.0.1:8080 --screenshots-dir /tmp/ci-e2e-shots
+          chmod +x scripts/setup-local.sh scripts/deploy-local-https.sh scripts/run-tests.sh scripts/vps-bootstrap.sh
+          trap "./scripts/deploy-local-https.sh --mode native --stop || true" EXIT
+          ./scripts/deploy-local-https.sh --mode native --daemon --port 8443 --reseed
+          health_body="$(curl -kfsS --retry 15 --retry-delay 1 --retry-connrefused https://127.0.0.1:8443/wp-json/webstore/v1/health)"
+          grep -q '"status":"ok"' <<<"$health_body"
+          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url https://127.0.0.1:8443 --insecure --screenshots-dir /tmp/ci-e2e-shots
 
-      - name: Upload E2E screenshots on failure
+      - name: Upload E2E screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ci-e2e-screenshots-${{ github.run_id }}
           path: |
             /tmp/ci-e2e-shots
-            /tmp/wp-e2e.log
+            .local-wp/run/php.log
+            .local-wp/run/proxy.log
+          if-no-files-found: ignore
           retention-days: 7
 
   security-and-static-checks:
@@ -99,14 +100,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure no SQLite DB or real secrets committed
+      - name: Ensure no SQLite DB, real secrets, or workflow mirror drift
         run: |
-          if find . -maxdepth 4 -name "*.sqlite" -o -name "*.sqlite-wal" | grep -q .; then
+          if find . -maxdepth 4 \( -name "*.sqlite" -o -name "*.sqlite-wal" \) -not -path "./.local-wp/*" | grep -q .; then
             echo "ERROR: SQLite database files must not be committed!"
             exit 1
           fi
-          if grep -rnE "BEGIN (RSA |EC )?PRIVATE KEY" wp-content/ docs/ scripts/ 2>/dev/null; then
+          if grep -rnE "BEGIN (RSA |EC )?PRIVATE KEY" wp-content/ docs/ scripts/ deploy/ docker/ 2>/dev/null; then
             echo "ERROR: Private key material detected in repository!"
             exit 1
           fi
-          echo "Static security hygiene passed."
+          diff -u .github/workflows/ci.yml ci/workflows/ci.yml
+          diff -u .github/workflows/deploy.yml ci/workflows/deploy.yml
+          echo "Static security hygiene and workflow mirror parity passed."
