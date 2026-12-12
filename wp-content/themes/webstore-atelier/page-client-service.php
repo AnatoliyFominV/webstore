@@ -24,8 +24,9 @@ get_header();
                     <a href="#shipping"><?php esc_html_e('Shipping & Delivery', 'webstore-atelier'); ?></a>
                     <a href="#returns"><?php esc_html_e('Returns & Exchanges', 'webstore-atelier'); ?></a>
                     <a href="#payment"><?php esc_html_e('Payment & 54-FZ Receipts', 'webstore-atelier'); ?></a>
-                    <a href="#care"><?php esc_html_e('Garment Care & Mending', 'webstore-atelier'); ?></a>
-                    <a href="#contact"><?php esc_html_e('Contact & Showroom', 'webstore-atelier'); ?></a>
+                    <a href="#care"><?php echo esc_html(ws_t('Garment Care & Mending', 'Уход за изделиями')); ?></a>
+                    <a href="#contact"><?php echo esc_html(ws_t('Contact & Showroom', 'Контакты и шоурум')); ?></a>
+                    <a href="<?php echo esc_url(ws_atelier_page_url('track-order')); ?>"><?php echo esc_html(ws_t('Track Your Order', 'Отследить заказ')); ?></a>
                 </nav>
             </aside>
 

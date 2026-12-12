@@ -198,5 +198,25 @@
         body: { variant_id: Number(variantId), email: String(email || '').trim() },
       });
     },
+
+    lookupOrder: function (orderNumber, email) {
+      return request('/orders/lookup', {
+        method: 'POST',
+        body: {
+          order_number: String(orderNumber || '').trim(),
+          email: String(email || '').trim(),
+        },
+      });
+    },
+
+    subscribeNewsletter: function (email, locale) {
+      return request('/newsletter', {
+        method: 'POST',
+        body: {
+          email: String(email || '').trim(),
+          locale: locale || (cfg.lang || 'en'),
+        },
+      });
+    },
   };
 })(window);
