@@ -1,4 +1,4 @@
-name: CD — Build & Deploy Webstore
+name: CD — Build, E2E Gate & Deploy Webstore to VPS
 
 on:
   push:
@@ -26,7 +26,7 @@ env:
 
 jobs:
   build-bundle:
-    name: Build Deployable WordPress + SQLite Bundle
+    name: Test (PHP + Playwright E2E) & Build Release Bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -36,14 +36,31 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo_sqlite, sqlite3, curl, openssl, mbstring, gd, xml
+          extensions: pdo_sqlite, sqlite3, curl, openssl, mbstring, gd, xml, dom, zip
+          coverage: none
 
-      - name: Verify tests before packaging
+      - name: Setup Python & Playwright Chromium
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright & Chromium
+        run: |
+          python3 -m pip install --upgrade pip playwright
+          python3 -m playwright install --with-deps chromium
+
+      - name: Verify PHP + Playwright E2E test suite before packaging
         env:
           WEBSTORE_TOCHKA_MODE: sandbox
+          SITE_URL: http://127.0.0.1:8080
         run: |
-          chmod +x scripts/run-tests.sh
-          ./scripts/run-tests.sh
+          chmod +x scripts/setup-local.sh scripts/run-tests.sh
+          ./scripts/setup-local.sh --no-server --port 8080 --reseed
+          php -S 127.0.0.1:8080 -t .local-wp/wordpress scripts/wp-router.php >/tmp/wp-cd-e2e.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/wp-json/webstore/v1/health | grep -q '"status":"ok"'
+          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url http://127.0.0.1:8080
 
       - name: Assemble WordPress + SQLite drop-in + custom wp-content
         run: |
@@ -64,7 +81,7 @@ jobs:
           [ -d wp-content/plugins ] && cp -r wp-content/plugins/* dist/webstore/wp-content/plugins/ || true
           [ -d wp-content/mu-plugins ] && cp -r wp-content/mu-plugins/* dist/webstore/wp-content/mu-plugins/ || true
 
-          # Remove default stock themes except fallback
+          # Remove default stock plugins
           rm -rf dist/webstore/wp-content/plugins/akismet dist/webstore/wp-content/plugins/hello.php
 
           # Add .htaccess hardening for SQLite database directory
@@ -82,7 +99,7 @@ jobs:
           retention-days: 14
 
   deploy-ssh:
-    name: Deploy to Webstore Host
+    name: Deploy to VPS Host (with Hot Backup & Auto-Rollback)
     needs: build-bundle
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'production' }}
@@ -105,10 +122,10 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Deploy secrets (DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH) not yet set. Release bundle was built and uploaded as an artifact."
+            echo "::notice::Deploy secrets (DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_PATH) not yet set. Tested release bundle was built and uploaded as an artifact."
           fi
 
-      - name: Deploy via SSH + rsync (preserving SQLite DB and uploads)
+      - name: Deploy via SSH + rsync (preserving SQLite DB/uploads + auto-rollback)
         if: steps.check_secrets.outputs.configured == 'true'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -123,11 +140,19 @@ jobs:
           ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           tar -xzf dist/webstore-release.tar.gz -C dist/extracted
 
-          # Pre-deploy hot SQLite snapshot backup on remote host
+          # Pre-deploy hot SQLite snapshot backup + code rollback snapshot on VPS
           ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
-            mkdir -p '$DEPLOY_PATH/backups'
+            set -e
+            mkdir -p '$DEPLOY_PATH/backups/prev-code'
             if [ -f '$DEPLOY_PATH/wp-content/database/.ht.sqlite' ]; then
               php -r '\$db = new SQLite3(\"$DEPLOY_PATH/wp-content/database/.ht.sqlite\"); \$db->exec(\"VACUUM INTO \\\"$DEPLOY_PATH/backups/pre-deploy-\" . date(\"Ymd-His\") . \".sqlite\\\"\");'
+            fi
+            if [ -d '$DEPLOY_PATH/wp-content' ]; then
+              rsync -a --delete \
+                --exclude='wp-content/database/' \
+                --exclude='wp-content/uploads/' \
+                --exclude='backups/' \
+                '$DEPLOY_PATH/' '$DEPLOY_PATH/backups/prev-code/'
             fi
           "
 
@@ -141,7 +166,21 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key -p $DEPLOY_PORT" \
             dist/extracted/webstore/ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
 
-          # Post-deploy health check
+          # Post-deploy health check + automatic rollback on failure
           if [ -n "$SITE_URL" ]; then
-            curl -fsS --retry 5 --retry-delay 3 "${SITE_URL}/wp-json/webstore/v1/health" | grep -q '"status":"ok"'
+            if ! curl -fsS --retry 5 --retry-delay 3 "${SITE_URL}/wp-json/webstore/v1/health" | grep -q '"status":"ok"'; then
+              echo "::error::Healthcheck failed after deploy! Rolling back to previous code snapshot on VPS..."
+              ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" "
+                if [ -d '$DEPLOY_PATH/backups/prev-code/wp-content' ]; then
+                  rsync -a --delete \
+                    --exclude='wp-config.php' \
+                    --exclude='.env' \
+                    --exclude='wp-content/database/' \
+                    --exclude='wp-content/uploads/' \
+                    --exclude='backups/' \
+                    '$DEPLOY_PATH/backups/prev-code/' '$DEPLOY_PATH/'
+                fi
+              "
+              exit 1
+            fi
           fi

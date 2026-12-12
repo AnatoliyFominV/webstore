@@ -1,4 +1,4 @@
-name: CI — Lint, SQLite & Payment Tests
+name: CI — Lint, SQLite, Payment & Playwright E2E Tests
 
 on:
   push:
@@ -37,12 +37,60 @@ jobs:
             echo "No PHP files yet — skipping lint."
           fi
 
-      - name: Run webstore test suite
+      - name: Run webstore PHP test suite
         env:
           WEBSTORE_TOCHKA_MODE: sandbox
         run: |
           chmod +x scripts/run-tests.sh
           ./scripts/run-tests.sh
+
+  playwright-e2e:
+    name: Playwright Storefront & Tochka Checkout E2E
+    needs: php-lint-and-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3 with SQLite
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, sqlite3, curl, openssl, mbstring, gd, xml, dom, zip
+          coverage: none
+
+      - name: Setup Python & Playwright Chromium
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright & Chromium browser
+        run: |
+          python3 -m pip install --upgrade pip playwright
+          python3 -m playwright install --with-deps chromium
+
+      - name: Bootstrap SQLite Storefront & Run E2E Suite
+        env:
+          WEBSTORE_TOCHKA_MODE: sandbox
+          SITE_URL: http://127.0.0.1:8080
+        run: |
+          chmod +x scripts/setup-local.sh scripts/run-tests.sh
+          ./scripts/setup-local.sh --no-server --port 8080 --reseed
+          php -S 127.0.0.1:8080 -t .local-wp/wordpress scripts/wp-router.php >/tmp/wp-e2e.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/wp-json/webstore/v1/health | grep -q '"status":"ok"'
+          PW_PY="$(command -v python3)" ./scripts/run-tests.sh --e2e --url http://127.0.0.1:8080 --screenshots-dir /tmp/ci-e2e-shots
+
+      - name: Upload E2E screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-e2e-screenshots-${{ github.run_id }}
+          path: |
+            /tmp/ci-e2e-shots
+            /tmp/wp-e2e.log
+          retention-days: 7
 
   security-and-static-checks:
     name: Static & Secret Hygiene Checks

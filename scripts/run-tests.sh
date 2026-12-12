@@ -80,9 +80,12 @@ echo "    Docs and repository hygiene OK."
 echo "==> [4/4] Playwright E2E Storefront Suite"
 if [ "$RUN_E2E" = "1" ]; then
   export LD_LIBRARY_PATH="$HOME/.local/sysroot/usr/lib/x86_64-linux-gnu:$HOME/.local/sysroot/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-  PW_PY="$HOME/.local/share/webstore-playwright/.venv/bin/python"
+  PW_PY="${PW_PY:-$HOME/.local/share/webstore-playwright/.venv/bin/python}"
+  if [ ! -x "$PW_PY" ] && command -v python3 >/dev/null 2>&1; then
+    PW_PY="$(command -v python3)"
+  fi
   if [ ! -x "$PW_PY" ]; then
-    echo "ERROR: Playwright venv not found at $PW_PY" >&2
+    echo "ERROR: Python/Playwright runtime not found (checked PW_PY and python3)" >&2
     exit 1
   fi
   e2e_args=(--url "$WEBSTORE_URL")
