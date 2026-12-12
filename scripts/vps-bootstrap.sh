@@ -21,9 +21,11 @@ DRY_RUN="${DRY_RUN:-0}"
 DRY_RUN_OUT_DIR="${DRY_RUN_OUT_DIR:-}"
 ACME_WAIT_SECONDS="${ACME_WAIT_SECONDS:-25}"
 
-TLS_DIR="/etc/webstore/tls"
+TLS_DIR="${TLS_DIR:-/etc/webstore/tls}"
 TLS_CERT_PATH="${TLS_DIR}/fullchain.pem"
 TLS_KEY_PATH="${TLS_DIR}/privkey.pem"
+TLS_IP_CERT_PATH="${TLS_DIR}/ip-only.pem"
+TLS_IP_KEY_PATH="${TLS_DIR}/ip-only.key"
 CCTV_TUNNEL_CONF="/etc/ssh/sshd_config.d/99-cctv-tunnel.conf"
 POLICY_RCD="/usr/sbin/policy-rc.d"
 CREATED_POLICY_RCD=0
@@ -55,77 +57,79 @@ cleanup() {
 }
 trap cleanup EXIT
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --site-domain)
-      [[ $# -ge 2 ]] || { echo "ERROR: --site-domain requires a value" >&2; exit 2; }
-      SITE_DOMAIN="$2"
-      shift 2
-      ;;
-    --site-domain=*)
-      SITE_DOMAIN="${1#*=}"
-      shift
-      ;;
-    --vps-ip)
-      [[ $# -ge 2 ]] || { echo "ERROR: --vps-ip requires a value" >&2; exit 2; }
-      VPS_IP="$2"
-      shift 2
-      ;;
-    --vps-ip=*)
-      VPS_IP="${1#*=}"
-      shift
-      ;;
-    --deploy-path)
-      [[ $# -ge 2 ]] || { echo "ERROR: --deploy-path requires a value" >&2; exit 2; }
-      DEPLOY_PATH="$2"
-      shift 2
-      ;;
-    --deploy-path=*)
-      DEPLOY_PATH="${1#*=}"
-      shift
-      ;;
-    --deploy-port)
-      [[ $# -ge 2 ]] || { echo "ERROR: --deploy-port requires a value" >&2; exit 2; }
-      DEPLOY_PORT="$2"
-      shift 2
-      ;;
-    --deploy-port=*)
-      DEPLOY_PORT="${1#*=}"
-      shift
-      ;;
-    --tls-mode)
-      [[ $# -ge 2 ]] || { echo "ERROR: --tls-mode requires a value" >&2; exit 2; }
-      TLS_MODE="$2"
-      shift 2
-      ;;
-    --tls-mode=*)
-      TLS_MODE="${1#*=}"
-      shift
-      ;;
-    --dry-run)
-      DRY_RUN=1
-      shift
-      ;;
-    --output-dir)
-      [[ $# -ge 2 ]] || { echo "ERROR: --output-dir requires a value" >&2; exit 2; }
-      DRY_RUN_OUT_DIR="$2"
-      shift 2
-      ;;
-    --output-dir=*)
-      DRY_RUN_OUT_DIR="${1#*=}"
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "ERROR: Unknown option: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --site-domain)
+        [[ $# -ge 2 ]] || { echo "ERROR: --site-domain requires a value" >&2; exit 2; }
+        SITE_DOMAIN="$2"
+        shift 2
+        ;;
+      --site-domain=*)
+        SITE_DOMAIN="${1#*=}"
+        shift
+        ;;
+      --vps-ip)
+        [[ $# -ge 2 ]] || { echo "ERROR: --vps-ip requires a value" >&2; exit 2; }
+        VPS_IP="$2"
+        shift 2
+        ;;
+      --vps-ip=*)
+        VPS_IP="${1#*=}"
+        shift
+        ;;
+      --deploy-path)
+        [[ $# -ge 2 ]] || { echo "ERROR: --deploy-path requires a value" >&2; exit 2; }
+        DEPLOY_PATH="$2"
+        shift 2
+        ;;
+      --deploy-path=*)
+        DEPLOY_PATH="${1#*=}"
+        shift
+        ;;
+      --deploy-port)
+        [[ $# -ge 2 ]] || { echo "ERROR: --deploy-port requires a value" >&2; exit 2; }
+        DEPLOY_PORT="$2"
+        shift 2
+        ;;
+      --deploy-port=*)
+        DEPLOY_PORT="${1#*=}"
+        shift
+        ;;
+      --tls-mode)
+        [[ $# -ge 2 ]] || { echo "ERROR: --tls-mode requires a value" >&2; exit 2; }
+        TLS_MODE="$2"
+        shift 2
+        ;;
+      --tls-mode=*)
+        TLS_MODE="${1#*=}"
+        shift
+        ;;
+      --dry-run)
+        DRY_RUN=1
+        shift
+        ;;
+      --output-dir)
+        [[ $# -ge 2 ]] || { echo "ERROR: --output-dir requires a value" >&2; exit 2; }
+        DRY_RUN_OUT_DIR="$2"
+        shift 2
+        ;;
+      --output-dir=*)
+        DRY_RUN_OUT_DIR="${1#*=}"
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        echo "ERROR: Unknown option: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+}
 
 validate_inputs() {
   case "$TLS_MODE" in
@@ -232,6 +236,7 @@ render_caddyfile() {
     > "$tmp_out"
 
   assert_caddyfile_port443_only "$tmp_out"
+  chmod 0644 "$tmp_out"
   mv "$tmp_out" "$dest"
 }
 
@@ -342,39 +347,66 @@ run_dry_run() {
 ensure_selfsigned_san_cert() {
   mkdir -p "$TLS_DIR"
 
+  local need_multi_san=1
   if [[ -f "$TLS_CERT_PATH" && -f "$TLS_KEY_PATH" ]]; then
     if openssl x509 -checkend 2592000 -noout -in "$TLS_CERT_PATH" >/dev/null 2>&1; then
-      echo "==> Existing SAN TLS certificate at ${TLS_CERT_PATH} is valid for >30 days; preserving."
-      return 0
+      echo "==> Existing multi-SAN TLS certificate at ${TLS_CERT_PATH} is valid for >30 days; preserving."
+      need_multi_san=0
     fi
   fi
 
-  local dash_ip="${VPS_IP//./-}"
-  local san_entries=("IP:${VPS_IP}")
-  if ! is_ip_literal "$SITE_DOMAIN"; then
-    san_entries+=("DNS:${SITE_DOMAIN}")
-  fi
-  local sslip_host="${dash_ip}.sslip.io"
-  local nip_host="${dash_ip}.nip.io"
-  if [[ "$SITE_DOMAIN" != "$sslip_host" ]]; then
-    san_entries+=("DNS:${sslip_host}")
-  fi
-  if [[ "$SITE_DOMAIN" != "$nip_host" ]]; then
-    san_entries+=("DNS:${nip_host}")
+  if [[ "$need_multi_san" -eq 1 ]]; then
+    local dash_ip="${VPS_IP//./-}"
+    local san_entries=("IP:${VPS_IP}")
+    if ! is_ip_literal "$SITE_DOMAIN"; then
+      san_entries+=("DNS:${SITE_DOMAIN}")
+    fi
+    local sslip_host="${dash_ip}.sslip.io"
+    local nip_host="${dash_ip}.nip.io"
+    if [[ "$SITE_DOMAIN" != "$sslip_host" ]]; then
+      san_entries+=("DNS:${sslip_host}")
+    fi
+    if [[ "$SITE_DOMAIN" != "$nip_host" ]]; then
+      san_entries+=("DNS:${nip_host}")
+    fi
+
+    local san_csv
+    san_csv="$(IFS=,; echo "${san_entries[*]}")"
+    echo "==> Generating OpenSSL multi-SAN fallback certificate (${san_csv})..."
+    openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+      -keyout "$TLS_KEY_PATH" \
+      -out "$TLS_CERT_PATH" \
+      -subj "/CN=${SITE_DOMAIN}" \
+      -addext "subjectAltName=${san_csv}" >/dev/null 2>&1
   fi
 
-  local san_csv
-  san_csv="$(IFS=,; echo "${san_entries[*]}")"
-  echo "==> Generating OpenSSL multi-SAN certificate (${san_csv})..."
-  openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
-    -keyout "$TLS_KEY_PATH" \
-    -out "$TLS_CERT_PATH" \
-    -subj "/CN=${SITE_DOMAIN}" \
-    -addext "subjectAltName=${san_csv}" >/dev/null 2>&1
+  local need_ip_only=1
+  if [[ -f "$TLS_IP_CERT_PATH" && -f "$TLS_IP_KEY_PATH" ]]; then
+    if openssl x509 -checkend 2592000 -noout -in "$TLS_IP_CERT_PATH" >/dev/null 2>&1; then
+      local ip_cert_meta
+      ip_cert_meta="$(openssl x509 -in "$TLS_IP_CERT_PATH" -noout -subject -ext subjectAltName 2>/dev/null || true)"
+      if grep -Fq "IP Address:${VPS_IP}" <<<"$ip_cert_meta" && ! grep -Fq "DNS:" <<<"$ip_cert_meta"; then
+        echo "==> Existing IP-only TLS certificate at ${TLS_IP_CERT_PATH} is valid for >30 days; preserving."
+        need_ip_only=0
+      fi
+    fi
+  fi
+
+  if [[ "$need_ip_only" -eq 1 ]]; then
+    echo "==> Generating OpenSSL IP-only certificate (IP:${VPS_IP}) for secondary IP block..."
+    openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+      -keyout "$TLS_IP_KEY_PATH" \
+      -out "$TLS_IP_CERT_PATH" \
+      -subj "/CN=${VPS_IP}" \
+      -addext "subjectAltName=IP:${VPS_IP}" >/dev/null 2>&1
+  fi
 
   chmod 0750 "$TLS_DIR"
-  chmod 0644 "$TLS_CERT_PATH"
-  chmod 0640 "$TLS_KEY_PATH"
+  chmod 0644 "$TLS_CERT_PATH" "$TLS_IP_CERT_PATH"
+  chmod 0640 "$TLS_KEY_PATH" "$TLS_IP_KEY_PATH"
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]] && getent group caddy >/dev/null 2>&1; then
+    chown -R root:caddy "$TLS_DIR"
+  fi
 }
 
 install_packages() {
@@ -398,6 +430,25 @@ install_packages() {
     unzip
 }
 
+ensure_caddy_runtime_permissions() {
+  if [[ -f /etc/caddy/Caddyfile ]]; then
+    chmod 0644 /etc/caddy/Caddyfile
+  fi
+
+  if id -u caddy >/dev/null 2>&1 && getent group www-data >/dev/null 2>&1; then
+    usermod -aG www-data caddy
+  fi
+
+  if [[ -d "$TLS_DIR" ]] && getent group caddy >/dev/null 2>&1; then
+    chown -R root:caddy "$TLS_DIR"
+    chmod 0750 "$TLS_DIR"
+    [[ -f "$TLS_CERT_PATH" ]] && chmod 0644 "$TLS_CERT_PATH"
+    [[ -f "$TLS_IP_CERT_PATH" ]] && chmod 0644 "$TLS_IP_CERT_PATH"
+    [[ -f "$TLS_KEY_PATH" ]] && chmod 0640 "$TLS_KEY_PATH"
+    [[ -f "$TLS_IP_KEY_PATH" ]] && chmod 0640 "$TLS_IP_KEY_PATH"
+  fi
+}
+
 install_caddy_port80_safe() {
   echo "==> Pre-configuring port-443-only /etc/caddy/Caddyfile before installing Caddy..."
   mkdir -p /etc/caddy
@@ -414,17 +465,7 @@ install_caddy_port80_safe() {
   apt-get install -y -qq -o Dpkg::Options::="--force-confold" caddy
 
   cleanup
-
-  if id -u caddy >/dev/null 2>&1 && getent group www-data >/dev/null 2>&1; then
-    usermod -aG www-data caddy
-  fi
-
-  if getent group caddy >/dev/null 2>&1; then
-    chown -R root:caddy "$TLS_DIR"
-    chmod 0750 "$TLS_DIR"
-    chmod 0644 "$TLS_CERT_PATH"
-    chmod 0640 "$TLS_KEY_PATH"
-  fi
+  ensure_caddy_runtime_permissions
 }
 
 configure_ufw() {
@@ -476,14 +517,17 @@ wait_for_tls_443() {
   local require_trusted="$2"
   local timeout_sec="$3"
   local elapsed=0
+  local probe_out=""
 
   while (( elapsed < timeout_sec )); do
     if [[ "$require_trusted" == "1" ]]; then
-      if openssl s_client -connect 127.0.0.1:443 -servername "$sni" -verify_return_error </dev/null >/dev/null 2>&1; then
+      if probe_out="$(openssl s_client -connect 127.0.0.1:443 -servername "$sni" -verify_return_error </dev/null 2>&1)" \
+        && grep -Fq "BEGIN CERTIFICATE" <<<"$probe_out"; then
         return 0
       fi
     else
-      if openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>/dev/null | grep -q "BEGIN CERTIFICATE"; then
+      probe_out="$(openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>/dev/null || true)"
+      if grep -Fq "BEGIN CERTIFICATE" <<<"$probe_out"; then
         return 0
       fi
     fi
@@ -502,6 +546,7 @@ activate_caddy_tls() {
   if [[ "$requested_mode" == "selfsigned" ]]; then
     echo "==> Activating Caddy on :443 in selfsigned SAN mode..."
     render_caddyfile "selfsigned" /etc/caddy/Caddyfile
+    ensure_caddy_runtime_permissions
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
     systemctl enable caddy
     systemctl restart caddy
@@ -514,6 +559,7 @@ activate_caddy_tls() {
 
   echo "==> Activating Caddy on :443 with ACME TLS-ALPN-01 for ${SITE_DOMAIN} (waiting up to ${ACME_WAIT_SECONDS}s)..."
   render_caddyfile "acme-alpn" /etc/caddy/Caddyfile
+  ensure_caddy_runtime_permissions
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   systemctl enable caddy
   systemctl restart caddy
@@ -530,6 +576,7 @@ activate_caddy_tls() {
 
   echo "==> ACME TLS-ALPN-01 did not complete within ${ACME_WAIT_SECONDS}s; switching to selfsigned SAN fallback..."
   render_caddyfile "selfsigned" /etc/caddy/Caddyfile
+  ensure_caddy_runtime_permissions
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   systemctl reload caddy || systemctl restart caddy
   wait_for_tls_443 "$SITE_DOMAIN" 0 15 || {
@@ -549,7 +596,9 @@ verify_sockets() {
     echo "ERROR: Expected port 443 to be listening after bootstrap!" >&2
     exit 1
   fi
-  if grep -E '[:.]80[[:space:]]' <<<"$sockets" | grep -qi 'caddy'; then
+  local port80_sockets
+  port80_sockets="$(grep -E '[:.]80[[:space:]]' <<<"$sockets" || true)"
+  if grep -qi 'caddy' <<<"$port80_sockets"; then
     echo "ERROR: Safety violation — Caddy is listening on port 80!" >&2
     exit 1
   fi
@@ -560,6 +609,7 @@ verify_sockets() {
 }
 
 main() {
+  parse_args "$@"
   validate_inputs
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -585,4 +635,6 @@ main() {
   echo "==> VPS bootstrap complete for https://${SITE_DOMAIN} (IP fallback: https://${VPS_IP})."
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
