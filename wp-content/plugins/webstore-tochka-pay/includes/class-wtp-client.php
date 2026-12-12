@@ -88,24 +88,84 @@ final class WTP_Client
         $redirect_url = $base_url . '/order-confirmation/?order=' . rawurlencode($order_number) . '&token=' . rawurlencode($access_token);
         $fail_url     = $base_url . '/checkout/?payment_failed=1&order=' . rawurlencode($order_number);
 
-        $receipt_items = [];
+        $discount_kopecks = max(0, (int) ($order['discount_kopecks'] ?? 0));
+        $shipping_kopecks = max(0, (int) ($order['shipping_kopecks'] ?? 0));
+
+        // Compute goods line totals in integer kopecks and distribute any discount
+        // proportionally so sum(item.amount * item.quantity) === Data.amount to the exact kopeck.
+        $goods_lines = [];
+        $goods_subtotal = 0;
         foreach ($items as $item) {
             $title   = (string) ($item['title_snapshot'] ?? 'Item');
             $variant = (string) ($item['variant_snapshot'] ?? '');
             $label   = $variant !== '' ? ($title . ' — ' . $variant) : $title;
+            $qty     = max(1, (int) ($item['quantity'] ?? 1));
+            $unit    = max(0, (int) ($item['unit_price_kopecks'] ?? 0));
+            $line    = isset($item['line_total_kopecks']) ? max(0, (int) $item['line_total_kopecks']) : ($unit * $qty);
 
-            $receipt_items[] = [
-                'vatType'       => $cfg['vat_type'] ?? 'none',
-                'name'          => mb_substr($label, 0, 128),
-                'amount'        => self::kopecks_to_rubles((int) ($item['unit_price_kopecks'] ?? 0)),
-                'quantity'      => max(1, (int) ($item['quantity'] ?? 1)),
-                'paymentMethod' => 'full_payment',
-                'paymentObject' => 'goods',
-                'measure'       => 'шт.',
+            $goods_subtotal += $line;
+            $goods_lines[] = [
+                'label' => mb_substr($label, 0, 128),
+                'qty'   => $qty,
+                'line'  => $line,
             ];
         }
 
-        $shipping_kopecks = (int) ($order['shipping_kopecks'] ?? 0);
+        $target_goods_kopecks = max(0, $goods_subtotal - min($discount_kopecks, $goods_subtotal));
+        $receipt_items = [];
+        $allocated_goods = 0;
+        $line_count = count($goods_lines);
+
+        foreach ($goods_lines as $idx => $gl) {
+            if ($discount_kopecks > 0 && $goods_subtotal > 0) {
+                if ($idx === $line_count - 1) {
+                    $discounted_line = max(0, $target_goods_kopecks - $allocated_goods);
+                } else {
+                    $discounted_line = (int) round(($gl['line'] / $goods_subtotal) * $target_goods_kopecks);
+                    $discounted_line = min($discounted_line, max(0, $target_goods_kopecks - $allocated_goods));
+                }
+                $allocated_goods += $discounted_line;
+            } else {
+                $discounted_line = $gl['line'];
+            }
+
+            $qty = $gl['qty'];
+            if ($qty > 1 && ($discounted_line % $qty) !== 0) {
+                // Split cleanly so every 54-FZ item has an exact integer-kopeck unit price
+                $base_unit = intdiv($discounted_line, $qty);
+                $last_unit = $discounted_line - ($base_unit * ($qty - 1));
+                $receipt_items[] = [
+                    'vatType'       => $cfg['vat_type'] ?? 'none',
+                    'name'          => $gl['label'],
+                    'amount'        => self::kopecks_to_rubles($base_unit),
+                    'quantity'      => $qty - 1,
+                    'paymentMethod' => 'full_payment',
+                    'paymentObject' => 'goods',
+                    'measure'       => 'шт.',
+                ];
+                $receipt_items[] = [
+                    'vatType'       => $cfg['vat_type'] ?? 'none',
+                    'name'          => $gl['label'],
+                    'amount'        => self::kopecks_to_rubles($last_unit),
+                    'quantity'      => 1,
+                    'paymentMethod' => 'full_payment',
+                    'paymentObject' => 'goods',
+                    'measure'       => 'шт.',
+                ];
+            } else {
+                $unit_kopecks = $qty > 0 ? intdiv($discounted_line, $qty) : 0;
+                $receipt_items[] = [
+                    'vatType'       => $cfg['vat_type'] ?? 'none',
+                    'name'          => $gl['label'],
+                    'amount'        => self::kopecks_to_rubles($unit_kopecks),
+                    'quantity'      => $qty,
+                    'paymentMethod' => 'full_payment',
+                    'paymentObject' => 'goods',
+                    'measure'       => 'шт.',
+                ];
+            }
+        }
+
         if ($shipping_kopecks > 0) {
             $receipt_items[] = [
                 'vatType'       => $cfg['vat_type'] ?? 'none',
@@ -234,12 +294,17 @@ final class WTP_Client
     }
 
     /**
-     * Get the active public key PEM for webhook verification (production env key or sandbox keypair).
+     * Get the active public key PEM for webhook verification.
+     * In production mode, fails closed (returns '') if TOCHKA_WEBHOOK_PUBLIC_KEY is unset.
      */
     public static function get_webhook_public_key_pem(): string
     {
         $cfg = self::get_config();
-        if ($cfg['mode'] === 'production' && $cfg['public_key_pem'] !== '') {
+        if ($cfg['mode'] === 'production') {
+            if ($cfg['public_key_pem'] === '') {
+                error_log('[webstore-tochka-pay] SECURITY: TOCHKA_WEBHOOK_PUBLIC_KEY is unset in production mode; failing closed.');
+                return '';
+            }
             return str_replace('\n', "\n", $cfg['public_key_pem']);
         }
 

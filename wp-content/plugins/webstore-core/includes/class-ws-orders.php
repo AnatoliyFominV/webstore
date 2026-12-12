@@ -21,23 +21,93 @@ final class WS_Orders
         'refunded',
     ];
 
-    public const VALID_SHIPPING_METHODS = ['courier', 'pickup', 'post'];
-    public const VALID_PAYMENT_MODES    = ['card', 'sbp', 'tinkoff', 'dolyame'];
+    public const VALID_SHIPPING_METHODS        = ['courier', 'pickup', 'post'];
+    public const VALID_PAYMENT_MODES           = ['card', 'sbp', 'tinkoff', 'dolyame'];
+    public const FREE_SHIPPING_THRESHOLD_KOPECKS = 1500000; // 15 000 RUB
 
     /**
-     * Shipping fee calculation in kopecks.
-     * Free courier shipping over 20 000 RUB, otherwise 500 RUB; pickup is free; post is 400 RUB.
+     * Unified shipping fee calculation in integer kopecks.
+     * - pickup: 0 RUB
+     * - courier: 500 RUB (< 15 000 RUB), 0 RUB (>= 15 000 RUB)
+     * - post: 390 RUB (< 15 000 RUB), 0 RUB (>= 15 000 RUB)
      */
     public static function calculate_shipping_kopecks(string $method, int $subtotal_kopecks): int
     {
+        if ($subtotal_kopecks <= 0) {
+            return 0;
+        }
         if ($method === 'pickup') {
             return 0;
         }
         if ($method === 'post') {
-            return $subtotal_kopecks >= 2000000 ? 0 : 40000;
+            return $subtotal_kopecks >= self::FREE_SHIPPING_THRESHOLD_KOPECKS ? 0 : 39000;
         }
         // courier
-        return $subtotal_kopecks >= 2000000 ? 0 : 50000;
+        return $subtotal_kopecks >= self::FREE_SHIPPING_THRESHOLD_KOPECKS ? 0 : 50000;
+    }
+
+    /**
+     * Evaluate a promo code against a cart/order subtotal in integer kopecks.
+     *
+     * @return array{valid: bool, code: string, label: string, discount_kopecks: int, error_code: string, message: string}
+     */
+    public static function evaluate_promo(string $raw_code, int $subtotal_kopecks): array
+    {
+        $code = strtoupper(trim($raw_code));
+        if ($code === '') {
+            return [
+                'valid'            => false,
+                'code'             => '',
+                'label'            => '',
+                'discount_kopecks' => 0,
+                'error_code'       => 'empty_promo',
+                'message'          => 'Please enter a promo code.',
+            ];
+        }
+
+        if ($code === 'ATELIER10') {
+            $discount = (int) round($subtotal_kopecks * 0.10);
+            $discount = min($discount, $subtotal_kopecks);
+            return [
+                'valid'            => true,
+                'code'             => 'ATELIER10',
+                'label'            => '10% off',
+                'discount_kopecks' => $discount,
+                'error_code'       => '',
+                'message'          => 'Promo code ATELIER10 applied (10% off).',
+            ];
+        }
+
+        if ($code === 'WELCOME1500') {
+            if ($subtotal_kopecks < 1000000) {
+                return [
+                    'valid'            => false,
+                    'code'             => 'WELCOME1500',
+                    'label'            => '',
+                    'discount_kopecks' => 0,
+                    'error_code'       => 'promo_min_not_met',
+                    'message'          => 'WELCOME1500 requires a minimum subtotal of 10 000 ₽.',
+                ];
+            }
+            $discount = min(150000, $subtotal_kopecks);
+            return [
+                'valid'            => true,
+                'code'             => 'WELCOME1500',
+                'label'            => '1 500 ₽ off',
+                'discount_kopecks' => $discount,
+                'error_code'       => '',
+                'message'          => 'Promo code WELCOME1500 applied (1 500 ₽ off).',
+            ];
+        }
+
+        return [
+            'valid'            => false,
+            'code'             => $code,
+            'label'            => '',
+            'discount_kopecks' => 0,
+            'error_code'       => 'invalid_promo',
+            'message'          => 'Promo code not recognized.',
+        ];
     }
 
     /**
@@ -180,7 +250,18 @@ final class WS_Orders
 
             $shipping_kopecks = self::calculate_shipping_kopecks($shipping_method, $subtotal_kopecks);
             $discount_kopecks = 0;
-            $total_kopecks    = max(0, $subtotal_kopecks + $shipping_kopecks - $discount_kopecks);
+
+            $active_promo = isset($payload['promo_code']) && trim((string) $payload['promo_code']) !== ''
+                ? (string) $payload['promo_code']
+                : (string) ($cart['promo_code'] ?? '');
+            if ($active_promo !== '') {
+                $promo_eval = self::evaluate_promo($active_promo, $subtotal_kopecks);
+                if ($promo_eval['valid']) {
+                    $discount_kopecks = $promo_eval['discount_kopecks'];
+                }
+            }
+
+            $total_kopecks = max(0, $subtotal_kopecks - $discount_kopecks + $shipping_kopecks);
 
             $order_number = self::generate_order_number();
             $access_token = bin2hex(random_bytes(24));

@@ -8,7 +8,14 @@
 
 declare(strict_types=1);
 
-$wp_root = $argv[1] ?? (dirname(__DIR__) . '/.local-wp/wordpress');
+$reseed  = in_array('--reseed', $argv, true);
+$wp_root = dirname(__DIR__) . '/.local-wp/wordpress';
+foreach (array_slice($argv, 1) as $arg) {
+    if ($arg !== '--reseed' && !str_starts_with($arg, '--')) {
+        $wp_root = $arg;
+        break;
+    }
+}
 if (!is_file($wp_root . '/wp-load.php')) {
     fwrite(STDERR, "ERROR: WordPress not found at {$wp_root}\n");
     exit(1);
@@ -102,6 +109,7 @@ $required_pages = [
     'order-confirmation' => ['title' => 'Order Confirmation', 'content' => ''],
     'lookbook'           => ['title' => 'Lookbook', 'content' => 'Seasonal quiet-luxury silhouettes photographed in natural studio daylight.'],
     'about'              => ['title' => 'About', 'content' => 'Atelier is a minimalist clothing house dedicated to natural fibers, calm proportion, and enduring everyday garments crafted in small runs.'],
+    'client-service'     => ['title' => 'Client Service', 'content' => 'Delivery, returns, garment care, sizing assistance, and private appointments.'],
 ];
 
 foreach ($required_pages as $slug => $meta) {
@@ -127,73 +135,157 @@ if (!is_dir($seed_dir)) {
 }
 
 /**
- * Render a minimalist 2:3 editorial garment studio plate SVG.
+ * Render a soft, borderless Makie-inspired 2:3 wooden-hanger studio garment plate SVG.
+ * Zero CAD outlines, zero graph-paper grids.
  */
-function ws_render_garment_svg(string $silhouette, string $fill_hex, string $accent_hex, string $view = 'front'): string
+function ws_render_garment_svg(string $silhouette, string $fill_hex, string $accent_hex, string $material = 'linen'): string
 {
-    $bg = '#F4F4F1';
-    $stroke = '#4D4D4D';
-    $shadow = 'rgba(77,77,77,0.06)';
+    $bg = '#F4F4F2';
+    $hanger = <<<SVG
+  <g opacity="0.92">
+    <path d="M300 96 C300 80 315 74 318 86 C320 94 307 100 300 107 L300 132" fill="none" stroke="#9B9082" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M214 166 Q300 116 386 166 Q390 171 384 175 L300 138 L216 175 Q210 171 214 166 Z" fill="#C9B39A"/>
+    <path d="M218 168 Q300 122 382 168" fill="none" stroke="#B69D82" stroke-width="1.2" opacity="0.7"/>
+  </g>
+SVG;
+
+    $use_hanger = in_array($silhouette, ['coat', 'shirt', 'knit', 'dress', 'jacket', 'trousers'], true);
+    $hanger_markup = $use_hanger ? $hanger : '';
 
     $shapes = [
-        'coat' => '<path d="M240 165 L300 145 L360 165 L435 235 L408 268 L368 238 L385 730 L215 730 L232 238 L192 268 L165 235 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<path d="M270 155 L300 265 L330 155" fill="none" stroke="' . $stroke . '" stroke-width="1.2"/>'
-            . '<line x1="300" y1="265" x2="300" y2="730" stroke="' . $stroke . '" stroke-width="1.1"/>'
-            . '<rect x="225" y="425" width="150" height="16" fill="' . $accent_hex . '" stroke="' . $stroke . '" stroke-width="1.1"/>'
-            . '<circle cx="282" cy="325" r="4" fill="' . $stroke . '"/><circle cx="282" cy="380" r="4" fill="' . $stroke . '"/>',
+        'coat' => '<path d="M236 168 Q300 144 364 168 L442 252 L408 286 L370 250 L392 738 Q300 746 208 738 L230 250 L192 286 L158 252 Z" fill="url(#fabricGrad)"/>'
+            . '<path d="M262 162 L300 286 L338 162 Q300 152 262 162 Z" fill="' . $accent_hex . '" opacity="0.55"/>'
+            . '<path d="M300 286 L300 740" stroke="rgba(45,42,38,0.14)" stroke-width="1.5"/>'
+            . '<rect x="220" y="424" width="160" height="22" rx="1" fill="' . $accent_hex . '" opacity="0.82"/>'
+            . '<path d="M254 275 Q248 500 238 732" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="10"/>'
+            . '<path d="M352 275 Q358 500 368 732" fill="none" stroke="rgba(45,42,38,0.08)" stroke-width="12"/>',
 
-        'shirt' => '<path d="M248 185 L300 165 L352 185 L438 250 L410 295 L368 265 L368 670 L232 670 L232 265 L190 295 L162 250 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<path d="M268 178 L300 225 L332 178" fill="none" stroke="' . $stroke . '" stroke-width="1.2"/>'
-            . '<line x1="300" y1="225" x2="300" y2="670" stroke="' . $stroke . '" stroke-width="1"/>'
-            . '<rect x="322" y="305" width="32" height="38" fill="none" stroke="' . $stroke . '" stroke-width="1"/>',
+        'shirt' => '<path d="M244 176 Q300 158 356 176 L444 256 L412 302 L368 270 L372 676 Q300 692 228 676 L232 270 L188 302 L156 256 Z" fill="url(#fabricGrad)"/>'
+            . '<path d="M268 172 L300 220 L332 172 Q300 164 268 172 Z" fill="' . $accent_hex . '" opacity="0.5"/>'
+            . '<path d="M298 220 L298 682" stroke="rgba(45,42,38,0.12)" stroke-width="1.5"/>'
+            . '<rect x="318" y="302" width="38" height="44" fill="' . $accent_hex . '" opacity="0.32"/>'
+            . '<path d="M260 280 Q256 470 252 670" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="12"/>',
 
-        'knit' => '<path d="M250 190 Q300 218 350 190 L442 260 L414 315 L368 282 L364 660 L236 660 L232 282 L186 315 L158 260 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<path d="M242 630 L358 630" stroke="' . $stroke . '" stroke-width="1" stroke-dasharray="3 4"/>'
-            . '<path d="M255 202 Q300 232 345 202" fill="none" stroke="' . $stroke . '" stroke-width="1.2"/>',
+        'knit' => '<path d="M246 184 Q300 210 354 184 L446 264 L414 320 L368 286 L364 668 Q300 676 236 668 L232 286 L186 320 L154 264 Z" fill="url(#fabricGrad)"/>'
+            . '<path d="M252 188 Q300 220 348 188 Q300 206 252 188 Z" fill="' . $accent_hex . '" opacity="0.65"/>'
+            . '<rect x="236" y="636" width="128" height="34" fill="' . $accent_hex . '" opacity="0.45"/>'
+            . '<path d="M268 270 Q262 450 258 634" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="14"/>'
+            . '<path d="M338 270 Q344 450 348 634" fill="none" stroke="rgba(45,42,38,0.08)" stroke-width="14"/>',
 
-        'trousers' => '<path d="M225 180 L375 180 L398 730 L322 730 L300 390 L278 730 L202 730 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<line x1="225" y1="212" x2="375" y2="212" stroke="' . $stroke . '" stroke-width="1.1"/>'
-            . '<line x1="262" y1="212" x2="255" y2="330" stroke="' . $stroke . '" stroke-width="0.9"/>'
-            . '<line x1="338" y1="212" x2="345" y2="330" stroke="' . $stroke . '" stroke-width="0.9"/>',
+        'trousers' => '<path d="M226 176 L374 176 L402 742 Q360 748 320 742 L300 392 L280 742 Q240 748 198 742 Z" fill="url(#fabricGrad)"/>'
+            . '<rect x="226" y="176" width="148" height="28" fill="' . $accent_hex . '" opacity="0.6"/>'
+            . '<path d="M258 206 L246 736" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="10"/>'
+            . '<path d="M342 206 L354 736" fill="none" stroke="rgba(45,42,38,0.12)" stroke-width="10"/>',
 
-        'dress' => '<path d="M258 175 Q300 205 342 175 L390 235 L362 270 L348 250 L405 735 L195 735 L252 250 L238 270 L210 235 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<line x1="242" y1="365" x2="358" y2="365" stroke="' . $stroke . '" stroke-width="1" stroke-dasharray="4 4"/>',
+        'dress' => '<path d="M254 174 Q300 202 346 174 L394 240 L364 276 L350 254 L414 748 Q300 760 186 748 L250 254 L236 276 L206 240 Z" fill="url(#fabricGrad)"/>'
+            . '<path d="M268 290 Q252 520 226 742" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="14"/>'
+            . '<path d="M332 290 Q350 520 376 742" fill="none" stroke="rgba(45,42,38,0.08)" stroke-width="16"/>',
 
-        'jacket' => '<path d="M242 185 L300 168 L358 185 L438 255 L412 310 L368 275 L372 645 L228 645 L232 275 L188 310 L162 255 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<path d="M266 178 L300 320 L334 178" fill="none" stroke="' . $stroke . '" stroke-width="1.2"/>'
-            . '<rect x="242" y="470" width="44" height="54" fill="none" stroke="' . $stroke . '" stroke-width="1"/>'
-            . '<rect x="314" y="470" width="44" height="54" fill="none" stroke="' . $stroke . '" stroke-width="1"/>',
+        'jacket' => '<path d="M238 176 Q300 158 362 176 L442 258 L412 316 L368 280 L374 654 Q300 662 226 654 L232 280 L188 316 L158 258 Z" fill="url(#fabricGrad)"/>'
+            . '<path d="M264 172 L300 310 L336 172 Z" fill="' . $accent_hex . '" opacity="0.58"/>'
+            . '<rect x="240" y="476" width="48" height="58" fill="' . $accent_hex . '" opacity="0.42"/>'
+            . '<rect x="312" y="476" width="48" height="58" fill="' . $accent_hex . '" opacity="0.42"/>'
+            . '<path d="M256 260 Q250 440 246 646" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="10"/>',
 
-        'bag' => '<path d="M235 320 C235 205 365 205 365 320" fill="none" stroke="' . $stroke . '" stroke-width="2.2"/>'
-            . '<path d="M195 320 L405 320 L385 695 L215 695 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4" stroke-linejoin="round"/>'
-            . '<line x1="205" y1="360" x2="395" y2="360" stroke="' . $stroke . '" stroke-width="1"/>',
+        'bag' => '<path d="M238 324 C238 196 362 196 362 324" fill="none" stroke="' . $accent_hex . '" stroke-width="14" stroke-linecap="round"/>'
+            . '<path d="M192 318 L408 318 L386 706 Q300 718 214 706 Z" fill="url(#fabricGrad)"/>'
+            . '<rect x="196" y="318" width="208" height="36" fill="' . $accent_hex . '" opacity="0.45"/>'
+            . '<path d="M232 360 L240 698" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="12"/>',
 
-        'scarf' => '<path d="M225 180 L375 180 L375 680 L225 680 Z" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4"/>'
-            . '<line x1="225" y1="220" x2="375" y2="220" stroke="' . $accent_hex . '" stroke-width="2"/>'
-            . '<line x1="225" y1="640" x2="375" y2="640" stroke="' . $accent_hex . '" stroke-width="2"/>'
-            . '<path d="M235 680 L235 725 M260 680 L260 725 M285 680 L285 725 M315 680 L315 725 M340 680 L340 725 M365 680 L365 725" stroke="' . $stroke . '" stroke-width="1.1"/>',
+        'scarf' => '<path d="M214 196 Q300 184 386 196 L392 676 Q300 688 208 676 Z" fill="url(#fabricGrad)"/>'
+            . '<rect x="212" y="226" width="176" height="14" fill="' . $accent_hex . '" opacity="0.55"/>'
+            . '<rect x="210" y="636" width="180" height="14" fill="' . $accent_hex . '" opacity="0.55"/>'
+            . '<path d="M220 680 L218 730 M238 682 L236 732 M256 683 L254 734 M274 684 L273 734 M292 684 L292 735 M310 684 L310 735 M328 684 L329 734 M346 683 L348 734 M364 682 L366 732 M382 680 L384 730" stroke="' . $accent_hex . '" stroke-width="2.2" opacity="0.75"/>'
+            . '<path d="M262 246 Q254 440 258 632" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="18"/>',
 
-        'blanket' => '<rect x="175" y="235" width="250" height="430" fill="' . $fill_hex . '" stroke="' . $stroke . '" stroke-width="1.4"/>'
-            . '<rect x="195" y="255" width="210" height="390" fill="none" stroke="' . $accent_hex . '" stroke-width="1.2"/>'
-            . '<line x1="175" y1="450" x2="425" y2="450" stroke="' . $stroke . '" stroke-width="0.9" stroke-dasharray="6 6"/>',
+        'blanket' => '<rect x="166" y="230" width="268" height="440" rx="2" fill="url(#fabricGrad)"/>'
+            . '<rect x="190" y="254" width="220" height="392" fill="none" stroke="' . $accent_hex . '" stroke-width="14" opacity="0.38"/>'
+            . '<rect x="166" y="444" width="268" height="18" fill="' . $accent_hex . '" opacity="0.42"/>'
+            . '<path d="M210 260 L210 644" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="16"/>',
     ];
 
     $garment = $shapes[$silhouette] ?? $shapes['coat'];
-    $detail_transform = ($view === 'detail') ? ' transform="translate(-145, -170) scale(1.48)"' : '';
 
     return <<<SVG
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900" role="img" aria-label="Atelier garment study">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900" role="img" aria-label="Atelier studio garment">
   <defs>
-    <pattern id="weave" width="8" height="8" patternUnits="userSpaceOnUse">
-      <path d="M0 4 H8 M4 0 V8" stroke="rgba(77,77,77,0.03)" stroke-width="0.6"/>
-    </pattern>
+    <linearGradient id="fabricGrad" x1="15%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="{$fill_hex}"/>
+      <stop offset="68%" stop-color="{$fill_hex}"/>
+      <stop offset="100%" stop-color="{$accent_hex}"/>
+    </linearGradient>
+    <radialGradient id="floorShadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="rgba(60,55,48,0.14)"/>
+      <stop offset="100%" stop-color="rgba(60,55,48,0)"/>
+    </radialGradient>
   </defs>
   <rect width="600" height="900" fill="{$bg}"/>
-  <rect width="600" height="900" fill="url(#weave)"/>
-  <ellipse cx="300" cy="762" rx="125" ry="12" fill="{$shadow}"/>
-  <g{$detail_transform}>
-    {$garment}
-  </g>
+  <ellipse cx="300" cy="780" rx="155" ry="18" fill="url(#floorShadow)"/>
+  {$hanger_markup}
+  {$garment}
+</svg>
+SVG;
+}
+
+/**
+ * Render a distinct 2nd macro textile-weave detail plate (2:3) tailored to each garment's fiber.
+ */
+function ws_render_fabric_detail_svg(string $material, string $fill_hex, string $accent_hex): string
+{
+    $patterns = [
+        'linen' => '<pattern id="tex" width="28" height="28" patternUnits="userSpaceOnUse">'
+            . '<rect width="28" height="28" fill="' . $fill_hex . '"/>'
+            . '<path d="M0 7 H28 M0 21 H28" stroke="' . $accent_hex . '" stroke-width="2.2" opacity="0.42"/>'
+            . '<path d="M7 0 V28 M21 0 V28" stroke="rgba(255,255,255,0.28)" stroke-width="1.8"/>'
+            . '<line x1="2" y1="14" x2="18" y2="14" stroke="' . $accent_hex . '" stroke-width="1.4" opacity="0.55"/>'
+            . '</pattern>',
+
+        'cashmere' => '<pattern id="tex" width="24" height="32" patternUnits="userSpaceOnUse">'
+            . '<rect width="24" height="32" fill="' . $fill_hex . '"/>'
+            . '<path d="M4 0 Q12 16 4 32 M16 0 Q24 16 16 32" fill="none" stroke="' . $accent_hex . '" stroke-width="3.2" opacity="0.38"/>'
+            . '<path d="M10 0 Q18 16 10 32" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>'
+            . '</pattern>',
+
+        'merino-wool' => '<pattern id="tex" width="24" height="24" patternUnits="userSpaceOnUse">'
+            . '<rect width="24" height="24" fill="' . $fill_hex . '"/>'
+            . '<path d="M-6 24 L24 -6 M6 30 L30 6" stroke="' . $accent_hex . '" stroke-width="3.5" opacity="0.45"/>'
+            . '<path d="M0 12 L12 0 M12 24 L24 12" stroke="rgba(255,255,255,0.18)" stroke-width="1.6"/>'
+            . '</pattern>',
+
+        'raw-silk' => '<pattern id="tex" width="60" height="18" patternUnits="userSpaceOnUse">'
+            . '<rect width="60" height="18" fill="' . $fill_hex . '"/>'
+            . '<line x1="0" y1="6" x2="60" y2="6" stroke="rgba(255,255,255,0.34)" stroke-width="2.2"/>'
+            . '<line x1="8" y1="13" x2="46" y2="13" stroke="' . $accent_hex . '" stroke-width="1.8" opacity="0.48"/>'
+            . '</pattern>',
+
+        'organic-cotton' => '<pattern id="tex" width="16" height="16" patternUnits="userSpaceOnUse">'
+            . '<rect width="16" height="16" fill="' . $fill_hex . '"/>'
+            . '<path d="M0 8 H16 M8 0 V16" stroke="' . $accent_hex . '" stroke-width="1.6" opacity="0.35"/>'
+            . '<rect x="0" y="0" width="8" height="8" fill="rgba(255,255,255,0.1)"/>'
+            . '</pattern>',
+    ];
+
+    $pat = $patterns[$material] ?? $patterns['linen'];
+
+    return <<<SVG
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900" role="img" aria-label="Atelier macro textile weave study">
+  <defs>
+    {$pat}
+    <linearGradient id="drapeLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.22)"/>
+      <stop offset="48%" stop-color="rgba(255,255,255,0)"/>
+      <stop offset="100%" stop-color="rgba(40,36,32,0.18)"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="#F4F4F2"/>
+  <!-- Soft draped textile swatch inset -->
+  <rect x="48" y="64" width="504" height="772" fill="url(#tex)"/>
+  <rect x="48" y="64" width="504" height="772" fill="url(#drapeLight)"/>
+  <!-- Subtle tonal selvedge / French seam fold -->
+  <path d="M48 64 L552 64 L552 836 L48 836 Z" fill="none" stroke="rgba(77,77,77,0.08)" stroke-width="1"/>
+  <line x1="92" y1="64" x2="92" y2="836" stroke="{$accent_hex}" stroke-width="1.4" stroke-dasharray="6 5" opacity="0.6"/>
+  <!-- Gentle diagonal fabric fold highlight -->
+  <path d="M48 620 Q300 540 552 430 L552 510 Q300 620 48 700 Z" fill="rgba(255,255,255,0.11)"/>
 </svg>
 SVG;
 }
@@ -457,11 +549,12 @@ $seed_products = [
 ];
 
 $seeded_count = 0;
+$menu_order   = 1;
 foreach ($seed_products as $p) {
     $front_file  = $p['slug'] . '-front.svg';
     $detail_file = $p['slug'] . '-detail.svg';
-    file_put_contents($seed_dir . '/' . $front_file, ws_render_garment_svg($p['silhouette'], $p['fill'], $p['accent'], 'front'));
-    file_put_contents($seed_dir . '/' . $detail_file, ws_render_garment_svg($p['silhouette'], $p['fill'], $p['accent'], 'detail'));
+    file_put_contents($seed_dir . '/' . $front_file, ws_render_garment_svg($p['silhouette'], $p['fill'], $p['accent'], $p['material']));
+    file_put_contents($seed_dir . '/' . $detail_file, ws_render_fabric_detail_svg($p['material'], $p['fill'], $p['accent']));
 
     $front_url  = $seed_url . '/' . $front_file;
     $detail_url = $seed_url . '/' . $detail_file;
@@ -475,6 +568,16 @@ foreach ($seed_products as $p) {
 
     if (!empty($existing_posts)) {
         $post_id = (int) $existing_posts[0]->ID;
+        $update_post = [
+            'ID'         => $post_id,
+            'menu_order' => $menu_order,
+        ];
+        if ($reseed) {
+            $update_post['post_title']   = $p['title'];
+            $update_post['post_excerpt'] = $p['excerpt'];
+            $update_post['post_content'] = $p['description'];
+        }
+        wp_update_post($update_post);
     } else {
         $post_id = (int) wp_insert_post([
             'post_title'   => $p['title'],
@@ -483,9 +586,11 @@ foreach ($seed_products as $p) {
             'post_content' => $p['description'],
             'post_status'  => 'publish',
             'post_type'    => 'ws_product',
+            'menu_order'   => $menu_order,
         ]);
         $seeded_count++;
     }
+    $menu_order++;
 
     wp_set_object_terms($post_id, [$p['category']], 'ws_category');
     wp_set_object_terms($post_id, [$p['season']], 'ws_season');
