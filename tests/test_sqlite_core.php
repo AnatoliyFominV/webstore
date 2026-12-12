@@ -49,7 +49,7 @@ $runner->test('Schema creation applies WAL mode, foreign_keys=ON, busy_timeout=5
     ws_assert_same(1, $synchronous, 'synchronous (1 = NORMAL)');
 });
 
-$runner->test('All 7 custom tables and 3 indexes exist and migration is idempotent', static function () use ($pdo): void {
+$runner->test('All 8 custom tables and 3 indexes exist and migration is idempotent', static function () use ($pdo): void {
     // Re-running schema must succeed without error
     ws_apply_canonical_schema($pdo);
 
@@ -64,6 +64,7 @@ $runner->test('All 7 custom tables and 3 indexes exist and migration is idempote
         'wp_ws_orders',
         'wp_ws_payment_events',
         'wp_ws_restock_alerts',
+        'wp_ws_subscribers',
         'wp_ws_variants',
     ];
     ws_assert_same($expectedTables, $tables, 'Expected custom LightSQL tables');
@@ -518,6 +519,31 @@ $runner->test('Stale reservation expiry cancels only old unpaid orders and relea
     ws_assert_same(11, (int) $pdo->query("SELECT stock_qty FROM wp_ws_variants WHERE id = {$vid}")->fetchColumn(), 'Refund restores physical stock_qty');
 });
 
+$runner->test('Newsletter subscribers (UNIQUE email, locale) & case-insensitive guest order lookup', static function () use ($pdo): void {
+    $ins = $pdo->prepare('INSERT OR IGNORE INTO wp_ws_subscribers (email, locale) VALUES (:email, :locale)');
+    $ins->execute([':email' => 'guest@atelier.ru', ':locale' => 'ru']);
+    ws_assert_same(1, $ins->rowCount(), 'First newsletter signup must insert 1 row');
+
+    // Duplicate email must be ignored idempotently
+    $ins->execute([':email' => 'guest@atelier.ru', ':locale' => 'en']);
+    ws_assert_same(0, $ins->rowCount(), 'Duplicate newsletter email must be ignored');
+
+    $sub = $pdo->query("SELECT email, locale FROM wp_ws_subscribers WHERE email = 'guest@atelier.ru'")->fetch();
+    ws_assert_same('ru', $sub['locale']);
+
+    // Case-insensitive guest order lookup (matches order WS-2026-00001 / anna@example.com)
+    $lookup = $pdo->prepare(
+        'SELECT order_number, status FROM wp_ws_orders WHERE order_number = :num AND LOWER(customer_email) = LOWER(:email) LIMIT 1'
+    );
+    $lookup->execute([':num' => 'WS-2026-00001', ':email' => 'ANNA@EXAMPLE.COM']);
+    $found = $lookup->fetch();
+    ws_assert_true(is_array($found) && $found['order_number'] === 'WS-2026-00001', 'Case-insensitive email lookup must find order');
+
+    // Wrong email on valid order_number must return nothing (no existence leakage)
+    $lookup->execute([':num' => 'WS-2026-00001', ':email' => 'wrong@example.com']);
+    ws_assert_false($lookup->fetch(), 'Wrong email must not return order');
+});
+
 // ---------------------------------------------------------------------------
 // 7. Optional Live Server REST API Integration Checks
 // ---------------------------------------------------------------------------
@@ -544,13 +570,13 @@ if (is_string($liveUrl) && $liveUrl !== '') {
         foreach ($catalog['items'] as $item) {
             foreach (($item['variants'] ?? []) as $v) {
                 $avail = (int) ($v['available_qty'] ?? ((int) ($v['stock_qty'] ?? 0) - (int) ($v['reserved_qty'] ?? 0)));
-                if ($avail > 0) {
+                if ($avail >= 2) {
                     $chosenVariant = $v;
                     break 2;
                 }
             }
         }
-        ws_assert_true($chosenVariant !== null, 'At least one in-stock variant must exist in catalog');
+        ws_assert_true($chosenVariant !== null, 'At least one variant with available_qty >= 2 must exist in catalog');
 
         // Add to cart
         $addResp = ws_http_request(
@@ -611,6 +637,14 @@ if (is_string($liveUrl) && $liveUrl !== '') {
         ws_assert_same(200, $ordResp['status'], 'GET /orders/{order_number}?token=... status');
         $ordData = json_decode($ordResp['body'], true, 512, JSON_THROW_ON_ERROR);
         ws_assert_same($order['order_number'], $ordData['order_number'] ?? null);
+
+        // Release reserved test stock via restore-cart so repeated test runs stay idempotent
+        ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/" . rawurlencode((string) $order['order_number']) . '/restore-cart',
+            json_encode(['token' => (string) $order['access_token']], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $cartToken]
+        );
     });
 
     $runner->test("Live API: Shipping threshold (<15k vs >=15k, pickup) & Promo (ATELIER10) exact kopeck parity", static function () use ($baseUrl): void {
@@ -720,6 +754,14 @@ if (is_string($liveUrl) && $liveUrl !== '') {
         ws_assert_same((int) $promoCart['discount_kopecks'], (int) ($ordFull['discount_kopecks'] ?? -1), 'Order discount parity');
         ws_assert_same((int) $promoCart['shipping_kopecks'], (int) ($ordFull['shipping_kopecks'] ?? -1), 'Order shipping parity');
         ws_assert_same((int) $promoCart['total_kopecks'], (int) ($ordFull['total_kopecks'] ?? -1), 'Order total parity');
+
+        // Release reserved test stock via restore-cart so repeated test runs stay idempotent
+        ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/" . rawurlencode((string) $promoOrder['order_number']) . '/restore-cart',
+            json_encode(['token' => (string) $promoOrder['access_token']], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $highToken]
+        );
     });
 
     $runner->test("Live API: Sprint 3 retry-payment, restore-cart (stock release + promo), restock-alerts & 3-plate colorways", static function () use ($baseUrl): void {
@@ -871,6 +913,146 @@ if (is_string($liveUrl) && $liveUrl !== '') {
             }
         }
         ws_assert_same($origAvail, $afterAvail, 'restore-cart must release reserved_qty back to original available_qty');
+    });
+
+    $runner->test("Live API: Sprint 4 /newsletter, /orders/lookup (200 & 404 non-leaking) & per-colorway 3-plate gallery", static function () use ($baseUrl): void {
+        // 1) Per-colorway 3-plate gallery on /products
+        $prodResp = ws_http_request('GET', "{$baseUrl}/wp-json/webstore/v1/products?per_page=50");
+        ws_assert_same(200, $prodResp['status']);
+        $catalog = json_decode($prodResp['body'], true, 512, JSON_THROW_ON_ERROR);
+        $checkedMultiColor = false;
+        $inStockVariant = null;
+
+        foreach (($catalog['items'] ?? []) as $prod) {
+            $colors = $prod['colors'] ?? [];
+            foreach ($colors as $c) {
+                ws_assert_true(
+                    is_array($c['gallery'] ?? null) && count($c['gallery']) >= 3,
+                    "Product {$prod['slug']} color {$c['name']} must expose 3-plate gallery"
+                );
+            }
+            if (count($colors) >= 2) {
+                $checkedMultiColor = true;
+                ws_assert_not_same(
+                    $colors[0]['gallery'][1] ?? '',
+                    $colors[1]['gallery'][1] ?? '',
+                    "Product {$prod['slug']} colorways must have distinct detail plate SVGs"
+                );
+            }
+            if ($inStockVariant === null) {
+                foreach (($prod['variants'] ?? []) as $v) {
+                    if ((int) ($v['available_qty'] ?? 0) >= 1) {
+                        $inStockVariant = $v;
+                        break;
+                    }
+                }
+            }
+        }
+        ws_assert_true($checkedMultiColor, 'Catalog must contain multi-color products with distinct colorway galleries');
+        ws_assert_true($inStockVariant !== null, 'Need in-stock variant for /orders/lookup live test');
+
+        // 2) POST /newsletter: 201 new -> idempotent repeat -> 400 invalid
+        $nlEmail = 'qa-nl-' . bin2hex(random_bytes(4)) . '@atelier.ru';
+        $nl1 = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/newsletter",
+            json_encode(['email' => $nlEmail, 'locale' => 'ru'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true(in_array($nl1['status'], [200, 201], true), "POST /newsletter returned HTTP {$nl1['status']}: {$nl1['body']}");
+        $nlData1 = json_decode($nl1['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($nlData1['ok']), 'Newsletter ok=true');
+
+        $nl2 = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/newsletter",
+            json_encode(['email' => strtoupper($nlEmail), 'locale' => 'en'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_true(in_array($nl2['status'], [200, 201], true), "Repeat POST /newsletter HTTP {$nl2['status']}");
+        $nlData2 = json_decode($nl2['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_true(!empty($nlData2['already_subscribed']), 'Duplicate newsletter signup must be idempotent');
+
+        $nlBad = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/newsletter",
+            json_encode(['email' => 'invalid-email'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_same(400, $nlBad['status'], 'Invalid newsletter email must return 400');
+
+        // 3) Create an order with customer_note and verify POST /orders/lookup
+        $add = json_decode(
+            ws_http_request(
+                'POST',
+                "{$baseUrl}/wp-json/webstore/v1/cart/items",
+                json_encode(['variant_id' => (int) $inStockVariant['id'], 'quantity' => 1], JSON_THROW_ON_ERROR),
+                ['Content-Type' => 'application/json']
+            )['body'],
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        $tok = (string) ($add['cart_token'] ?? '');
+        $lookupEmail = 'lookup-qa-' . bin2hex(random_bytes(3)) . '@example.com';
+        $chk = json_decode(
+            ws_http_request(
+                'POST',
+                "{$baseUrl}/wp-json/webstore/v1/checkout",
+                json_encode([
+                    'customer_name' => 'Lookup QA',
+                    'customer_email' => $lookupEmail,
+                    'customer_phone' => '+79991112266',
+                    'shipping_method' => 'pickup',
+                    'shipping_address' => ['city' => 'Moscow'],
+                    'customer_note' => 'Complimentary Linen Gift Wrapping: For Elena | Quiet Confirmation',
+                    'payment_modes' => ['card'],
+                ], JSON_THROW_ON_ERROR),
+                ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $tok]
+            )['body'],
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        $ordNum = (string) ($chk['order_number'] ?? '');
+        ws_assert_true($ordNum !== '', 'Created order_number for lookup test');
+
+        // Valid case-insensitive lookup -> 200 with order details & order_url
+        $lkOk = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/lookup",
+            json_encode(['order_number' => $ordNum, 'email' => strtoupper($lookupEmail)], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_same(200, $lkOk['status'], "POST /orders/lookup returned HTTP {$lkOk['status']}: {$lkOk['body']}");
+        $lkData = json_decode($lkOk['body'], true, 512, JSON_THROW_ON_ERROR);
+        ws_assert_same($ordNum, $lkData['order_number'] ?? null, 'Lookup order_number');
+        ws_assert_true(!empty($lkData['order_url']), 'Lookup must include order_url');
+        ws_assert_contains('Linen Gift Wrapping', (string) ($lkData['customer_note'] ?? ''), 'Lookup must include customer_note');
+
+        // Wrong email on existing order -> 404 (same code as non-existent order, no leakage)
+        $lkWrongEmail = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/lookup",
+            json_encode(['order_number' => $ordNum, 'email' => 'stranger@example.com'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        $lkMissingOrd = ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/lookup",
+            json_encode(['order_number' => 'WS-9999-99999', 'email' => 'stranger@example.com'], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json']
+        );
+        ws_assert_same(404, $lkWrongEmail['status'], 'Wrong email lookup must return 404');
+        ws_assert_same(404, $lkMissingOrd['status'], 'Unknown order lookup must return 404');
+
+        // Clean up reserved stock via restore-cart so live DB stays tidy
+        ws_http_request(
+            'POST',
+            "{$baseUrl}/wp-json/webstore/v1/orders/" . rawurlencode($ordNum) . '/restore-cart',
+            json_encode(['token' => (string) ($chk['access_token'] ?? '')], JSON_THROW_ON_ERROR),
+            ['Content-Type' => 'application/json', 'X-WS-Cart-Token' => $tok]
+        );
     });
 }
 
