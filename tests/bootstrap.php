@@ -342,6 +342,12 @@ function ws_apply_canonical_schema(PDO $pdo, string $prefix = 'wp_'): void
             notified_at TEXT DEFAULT NULL,
             UNIQUE(variant_id, email)
         )",
+        "CREATE TABLE IF NOT EXISTS {$prefix}ws_subscribers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            locale TEXT NOT NULL DEFAULT 'en',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )",
     ];
 
     foreach ($statements as $sql) {

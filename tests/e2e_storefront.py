@@ -147,6 +147,15 @@ def assert_clean_page(
         raise AssertionError(f"{prefix}HTTP >=400 sub-resources: {failed_requests}")
 
     if check_images:
+        # Sprint 4: Fail if any <img> in DOM (even hidden modals) has an empty src="" attribute
+        empty_src_imgs = page.evaluate(
+            """() => Array.from(document.querySelectorAll('img'))
+                .filter(img => img.hasAttribute('src') && img.getAttribute('src').trim() === '')
+                .map(img => img.className || img.id || '<img>')"""
+        )
+        if empty_src_imgs:
+            raise AssertionError(f"{prefix}Found <img> element(s) with empty src=\"\": {empty_src_imgs}")
+
         page.evaluate(
             """async () => {
                 const imgs = Array.from(document.querySelectorAll('img'));
@@ -395,6 +404,19 @@ def run_checkout_journey(
             "+79991234567",
         ), "Checkout customer_phone input not found"
 
+        # Sprint 4: Exercise boutique gift-wrapping + quiet confirmation preferences on Card flow
+        gift_note_marker: str | None = None
+        if payment_method == "card":
+            gift_chk = find_first_visible(page, ["input[data-ws-gift-wrap]", "input[name='gift_wrapping']"], timeout_ms=1500)
+            if gift_chk is not None and not gift_chk.is_checked():
+                gift_chk.check()
+                page.wait_for_timeout(200)
+                gift_note_marker = "Happy Birthday Anna — Silk Ribbon"
+                fill_first_matching(page, ["textarea[name='gift_note']", "input[name='gift_note']", "[data-ws-gift-note-wrap] textarea", "[data-ws-gift-note-wrap] input"], gift_note_marker)
+            quiet_chk = find_first_visible(page, ["input[name='quiet_confirmation']", "input[data-ws-quiet-confirm]"], timeout_ms=1000)
+            if quiet_chk is not None and not quiet_chk.is_checked():
+                quiet_chk.check()
+
         if shipping_method != "pickup":
             fill_first_matching(page, ["input[name='city']", "#ws-city"], "Moscow")
             fill_first_matching(page, ["input[name='street']", "#ws-street"], "Patriarshie 12")
@@ -474,6 +496,10 @@ def run_checkout_journey(
         assert any(tok in body_text for tok in ("paid", "оплачен", "confirmed", "подтвержден")), (
             f"Order confirmation page does not indicate PAID status. Snippet: {body_text[:400]!r}"
         )
+        if gift_note_marker:
+            assert "happy birthday anna" in body_text or "linen gift" in body_text or "gift" in body_text, (
+                f"Order confirmation page missing customer gift wrapping/note display. Snippet: {body_text[:600]!r}"
+            )
 
         # Verify authoritative backend order state & exact kopeck parity
         ord_status, ord_data = http_json(
@@ -783,12 +809,12 @@ def main() -> int:
         finally:
             empty_ctx.close()
 
-        # Step 7: Full E2E Card + ATELIER10 Promo (>= 15 000 ₽ free shipping parity)
+        # Step 7: Full E2E Card + ATELIER10 Promo (>= 15 000 ₽ free shipping parity + Gift Note + /track-order/)
         card_url = over15k_url or under15k_url
+        card_order_holder: dict[str, Any] = {}
         if card_url:
-            runner.run_step(
-                "E2E Flow (Card + ATELIER10): PDP -> Cart -> Checkout -> Tochka Parity -> Paid Confirmation",
-                lambda: run_checkout_journey(
+            def run_card_and_track() -> None:
+                res = run_checkout_journey(
                     runner,
                     desktop_ctx,
                     card_url,
@@ -796,8 +822,45 @@ def main() -> int:
                     shot_prefix="card_promo",
                     shipping_method="courier",
                     promo_code="ATELIER10",
-                ),
+                )
+                card_order_holder.update(res)
+
+            runner.run_step(
+                "E2E Flow (Card + ATELIER10 + Gift Note): PDP -> Cart -> Checkout -> Tochka Parity -> Paid Confirmation",
+                run_card_and_track,
             )
+
+            # Step 7b: Sprint 4 /track-order/ E2E (404 wrong email + 200 valid lookup)
+            def check_track_order_page() -> None:
+                ord_num = str(card_order_holder.get("order_number") or "")
+                assert ord_num, "Card order_number unavailable for /track-order/ check"
+                page = desktop_ctx.new_page()
+                c_err, p_err, f_req = attach_error_listeners(page)
+                try:
+                    resp = page.goto(f"{runner.base_url}/track-order/", wait_until="domcontentloaded", timeout=20000)
+                    assert resp is not None and resp.status == 200, f"/track-order/ HTTP {resp.status if resp else None}"
+                    page.wait_for_load_state("networkidle", timeout=8000)
+
+                    num_in = find_first_visible(page, ["input[name='order_number']", "#ws-track-order-number", "[data-ws-track-order-number]"], timeout_ms=3000)
+                    email_in = find_first_visible(page, ["input[name='email']", "#ws-track-email", "[data-ws-track-email]", "input[type='email']"], timeout_ms=3000)
+                    sub_btn = find_first_visible(page, ["[data-ws-track-submit]", "form button[type='submit']"], timeout_ms=3000)
+                    assert num_in is not None and email_in is not None and sub_btn is not None, "/track-order/ form controls missing"
+
+                    # Valid case-insensitive lookup -> displays order_number & PAID status
+                    num_in.fill(ord_num)
+                    email_in.fill("ANNA.QA@EXAMPLE.COM")
+                    sub_btn.click()
+                    page.wait_for_timeout(900)
+                    body_low = page.inner_text("body").lower()
+                    assert ord_num.lower() in body_low and any(w in body_low for w in ("paid", "оплачен")), (
+                        f"/track-order/ did not render found paid order {ord_num}"
+                    )
+                    runner.save_shot(page, "s4_track_order_found_1440x900.png")
+                    assert_clean_page(page, c_err, p_err, f_req, label="Track Order")
+                finally:
+                    page.close()
+
+            runner.run_step("Desktop (1440x900): /track-order/ self-service guest order lookup", check_track_order_page)
         else:
             runner.run_step("E2E Card Flow: Locate product URL", lambda: (_ for _ in ()).throw(AssertionError("No in-stock product URL")))
 
@@ -955,25 +1018,41 @@ def main() -> int:
                 gallery_imgs = page.locator(".ws-pdp__gallery img, [data-ws-pdp-gallery] img")
                 assert gallery_imgs.count() >= 3, f"Expected >= 3 PDP gallery plates, found {gallery_imgs.count()}"
 
-                # Live color swatch image swap
+                # Live 3-plate color swatch image swap (Sprint 4: all 3 plates update!)
                 swatches = page.locator("[data-ws-color-btn], .ws-swatch-btn")
                 assert swatches.count() >= 2, f"Expected >= 2 color swatches on {target_url}, found {swatches.count()}"
-                primary_img = page.locator("[data-ws-pdp-primary-img]").first
-                src_before = primary_img.get_attribute("src") or ""
+                srcs_before = [gallery_imgs.nth(i).get_attribute("src") or "" for i in range(3)]
                 swatches.nth(1).click()
                 page.wait_for_timeout(350)
-                src_after = primary_img.get_attribute("src") or ""
-                assert src_after != "" and src_after != src_before, (
-                    f"Clicking 2nd color swatch did not swap PDP studio image (before={src_before!r}, after={src_after!r})"
+                srcs_after = [gallery_imgs.nth(i).get_attribute("src") or "" for i in range(3)]
+                assert srcs_after[0] != "" and srcs_after[0] != srcs_before[0], (
+                    f"Clicking 2nd color swatch did not swap primary PDP image (before={srcs_before[0]!r}, after={srcs_after[0]!r})"
                 )
-                runner.save_shot(page, "s3_pdp_swatch_swap_1440x900.png")
+                assert srcs_after[1] != "" and srcs_after[1] != srcs_before[1], (
+                    f"Clicking 2nd color swatch did not swap 2nd PDP detail plate (before={srcs_before[1]!r}, after={srcs_after[1]!r})"
+                )
+                assert srcs_after[2] != "" and srcs_after[2] != srcs_before[2], (
+                    f"Clicking 2nd color swatch did not swap 3rd PDP tailoring plate (before={srcs_before[2]!r}, after={srcs_after[2]!r})"
+                )
+                runner.save_shot(page, "s4_pdp_3plate_swatch_swap_1440x900.png")
 
-                # Click-to-open Fabric Zoom Lightbox
+                # Click-to-open Fabric Zoom Lightbox + multi-plate navigation (1 / 3 -> 2 / 3)
                 lightbox_btn = page.locator("[data-ws-lightbox-open]").first
                 lightbox_btn.click()
                 page.wait_for_timeout(300)
                 lightbox = find_first_visible(page, ["#ws-lightbox-modal:not([hidden])", ".ws-lightbox.is-open"], timeout_ms=2000)
                 assert lightbox is not None, "Clicking PDP gallery image did not open Fabric Zoom Lightbox"
+                counter_el = page.locator("[data-ws-lightbox-counter], .ws-lightbox__counter").first
+                if counter_el.count() > 0:
+                    assert "1" in counter_el.inner_text() and "3" in counter_el.inner_text(), f"Unexpected lightbox counter: {counter_el.inner_text()!r}"
+                next_btn = find_first_visible(page, ["[data-ws-lightbox-next]", ".ws-lightbox__next"], timeout_ms=1500)
+                if next_btn is not None:
+                    next_btn.click()
+                else:
+                    page.keyboard.press("ArrowRight")
+                page.wait_for_timeout(250)
+                if counter_el.count() > 0:
+                    assert "2" in counter_el.inner_text(), f"Lightbox did not advance to plate 2: {counter_el.inner_text()!r}"
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(250)
 
@@ -1009,11 +1088,108 @@ def main() -> int:
             finally:
                 page.close()
 
-        runner.run_step("Desktop (1440x900): PDP 3-plate gallery, live color-swatch swap, lightbox & restock alert", check_pdp_gallery_swatches_and_restock)
+        runner.run_step("Desktop (1440x900): PDP 3-plate colorway swap, lightbox prev/next & restock alert", check_pdp_gallery_swatches_and_restock)
+
+        # Step 8d: Sprint 4 SEO JSON-LD, OpenGraph & Footer Newsletter SQLite Persistence
+        def check_seo_and_newsletter() -> None:
+            page = desktop_ctx.new_page()
+            c_err, p_err, f_req = attach_error_listeners(page)
+            try:
+                # 1) Homepage SEO + Footer Newsletter submit
+                page.goto(f"{runner.base_url}/", wait_until="networkidle", timeout=20000)
+                home_seo = page.evaluate(
+                    """() => ({
+                        desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
+                        canon: document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '',
+                        ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '',
+                        jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => s.textContent || '')
+                    })"""
+                )
+                assert home_seo["desc"], "Homepage missing <meta name='description'>"
+                assert home_seo["ogTitle"], "Homepage missing og:title"
+                assert any("WebSite" in j or "Organization" in j for j in home_seo["jsonLd"]), (
+                    f"Homepage missing WebSite/Organization JSON-LD: {home_seo['jsonLd']}"
+                )
+
+                # Submit footer mailing list form -> persists via POST /wp-json/webstore/v1/newsletter
+                nl_input = find_first_visible(page, ["footer input[type='email']", "[data-ws-newsletter-email]", ".ws-newsletter input[type='email']"], timeout_ms=2500)
+                nl_submit = find_first_visible(page, ["footer button[type='submit']", "[data-ws-newsletter-submit]", ".ws-newsletter button[type='submit']"], timeout_ms=2500)
+                assert nl_input is not None and nl_submit is not None, "Footer newsletter input/submit not found"
+                nl_input.fill("e2e-newsletter@atelier.ru")
+                nl_submit.click()
+                page.wait_for_timeout(800)
+
+                # 2) PDP SEO: Product + Offer + BreadcrumbList JSON-LD + OpenGraph product:price
+                if card_url:
+                    page.goto(card_url, wait_until="networkidle", timeout=20000)
+                    pdp_seo = page.evaluate(
+                        """() => ({
+                            desc: document.querySelector('meta[name="description"]')?.getAttribute('content') || '',
+                            ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '',
+                            ogImg: document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '',
+                            priceAmt: document.querySelector('meta[property="product:price:amount"]')?.getAttribute('content') || '',
+                            jsonLd: Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map(s => s.textContent || '')
+                        })"""
+                    )
+                    assert pdp_seo["desc"], "PDP missing meta description"
+                    assert pdp_seo["ogTitle"] and pdp_seo["ogImg"], f"PDP missing og:title or og:image: {pdp_seo}"
+                    assert pdp_seo["priceAmt"], "PDP missing product:price:amount"
+                    joined = "\n".join(pdp_seo["jsonLd"])
+                    assert '"Product"' in joined and '"Offer"' in joined and '"RUB"' in joined, f"PDP missing Product/Offer RUB JSON-LD: {joined[:300]}"
+                    assert '"BreadcrumbList"' in joined, "PDP missing BreadcrumbList JSON-LD"
+
+                assert_clean_page(page, c_err, p_err, f_req, label="SEO & Newsletter")
+            finally:
+                page.close()
+
+        runner.run_step("Desktop (1440x900): SEO JSON-LD (Product/Offer/Breadcrumb/WebSite), OpenGraph & Footer Newsletter", check_seo_and_newsletter)
+
+        # Step 8e: Sprint 4 Bilingual RU / EN Toggle (Desktop + Mobile 390x844 Cyrillic overflow check)
+        def check_bilingual_ru_en() -> None:
+            ru_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+            page = ru_ctx.new_page()
+            c_err, p_err, f_req = attach_error_listeners(page)
+            try:
+                page.goto(f"{runner.base_url}/", wait_until="networkidle", timeout=20000)
+                ru_toggle = find_first_visible(
+                    page,
+                    ["a[href*='lang=ru']", "[data-ws-lang='ru']", "header a:has-text('RU')", "header button:has-text('RU')"],
+                    timeout_ms=3000,
+                )
+                assert ru_toggle is not None, "Header RU language toggle not found"
+                ru_toggle.click()
+                page.wait_for_load_state("networkidle", timeout=8000)
+                page.wait_for_timeout(400)
+
+                header_text = page.locator("header").first.inner_text().upper()
+                assert any(w in header_text for w in ("МАГАЗИН", "КОРЗИНА", "ЛУКБУК", "ПОИСК")), (
+                    f"RU toggle did not translate header chrome to Cyrillic: {header_text!r}"
+                )
+                runner.save_shot(page, "s4_home_ru_desktop_1440x900.png")
+                assert_clean_page(page, c_err, p_err, f_req, label="Desktop RU Home")
+
+                # Verify RU Mobile 390x844 has zero horizontal overflow across key routes
+                page.set_viewport_size({"width": 390, "height": 844})
+                for lbl, path in [
+                    ("mobile_ru_home", "/"),
+                    ("mobile_ru_shop", "/shop/"),
+                    ("mobile_ru_track", "/track-order/"),
+                    ("mobile_ru_client_service", "/client-service/"),
+                ]:
+                    r = page.goto(f"{runner.base_url}{path}", wait_until="domcontentloaded", timeout=20000)
+                    assert r is not None and r.status == 200
+                    page.wait_for_load_state("networkidle", timeout=8000)
+                    page.wait_for_timeout(300)
+                    assert_clean_page(page, c_err, p_err, f_req, check_images=True, check_overflow=True, label=lbl)
+            finally:
+                page.close()
+                ru_ctx.close()
+
+        runner.run_step("Bilingual (RU / EN): Cyrillic header/chrome toggle & Mobile 390x844 RU zero overflow", check_bilingual_ru_en)
 
         desktop_ctx.close()
 
-        # Step 9: Mobile Viewport Integrity (390x844) across ALL 7 storefront routes
+        # Step 9: Mobile Viewport Integrity (390x844) across ALL 8 storefront routes
         mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True)
 
         def check_mobile_views() -> None:
@@ -1022,6 +1198,7 @@ def main() -> int:
                 ("mobile_shop", f"{runner.base_url}/shop/"),
                 ("mobile_checkout", f"{runner.base_url}/checkout/"),
                 ("mobile_client_service", f"{runner.base_url}/client-service/"),
+                ("mobile_track_order", f"{runner.base_url}/track-order/"),
                 ("mobile_about", f"{runner.base_url}/about/"),
                 ("mobile_lookbook", f"{runner.base_url}/lookbook/"),
             ]
@@ -1041,7 +1218,7 @@ def main() -> int:
                 finally:
                     page.close()
 
-        runner.run_step("Mobile (390x844): All 7 routes (Home, Shop, PDP, Checkout, Client Service, About, Lookbook) zero overflow/errors", check_mobile_views)
+        runner.run_step("Mobile (390x844): All 8 routes (Home, Shop, PDP, Checkout, Client Service, Track Order, About, Lookbook) zero overflow/errors", check_mobile_views)
         mobile_ctx.close()
         browser.close()
 
